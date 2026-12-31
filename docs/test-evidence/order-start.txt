@@ -1,0 +1,3 @@
+Started order-b.service (oneshot completed).
+Started order-a.service (oneshot completed).
+Started order.target (target).

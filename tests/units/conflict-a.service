@@ -1,0 +1,7 @@
+[Unit]
+Description=Conflict A
+Conflicts=conflict-b.service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name conflict-a --trace C:\Windows\ntvsd\testrun\trace.txt

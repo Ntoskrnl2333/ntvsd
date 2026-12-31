@@ -1,0 +1,469 @@
+/*
+ * daemon.c - the resident ntvsd supervisor and its named-pipe command server.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "ntvsd.h"
+
+static NtvsdSupervisor g_sup;
+
+typedef struct {
+    HANDLE pipe;
+    HANDLE event;
+} PipeListener;
+
+static NTSTATUS g_event_status = STATUS_SUCCESS;
+
+static int acquire_instance_lock(HANDLE *out)
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS status;
+
+    *out = NULL;
+    RtlInitUnicodeString(&name,
+        L"\\??\\C:\\Windows\\ntvsd\\run\\ntvsd.lock");
+    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    iosb.Status = STATUS_PENDING;
+    iosb.Information = 0;
+    iosb.Pointer = NULL;
+    status = NtCreateFile(out, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa,
+                          &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0, FILE_OPEN_IF,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+                          NULL, 0);
+    if (NT_SUCCESS(status))
+        return 1;
+    if (status == STATUS_SHARING_VIOLATION || status == STATUS_ACCESS_DENIED)
+        return 0;
+    return -1;
+}
+
+static void print_daemon_error(const char *text)
+{
+    ntvsd_print_ansi(text);
+}
+
+static NTSTATUS create_listener(PipeListener *listener)
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS status;
+    LARGE_INTEGER default_timeout;
+    static const PCWSTR paths[2] = {
+        L"\\Device\\NamedPipe\\ntvsd",
+        L"\\??\\pipe\\ntvsd"
+    };
+    int attempt;
+
+    if (!listener->event)
+    {
+        status = NtCreateEvent(&listener->event, EVENT_ALL_ACCESS, NULL,
+                               NotificationEvent, FALSE);
+        g_event_status = status;
+        if (!NT_SUCCESS(status))
+            return status;
+    }
+    /* NtCreateNamedPipeFile expects a relative (negative) timeout, even for
+       non-blocking pipe instances. 50 seconds mirrors the Win32 default. */
+    default_timeout.QuadPart = -50000LL * 10000LL;
+    status = STATUS_OBJECT_NAME_NOT_FOUND;
+    for (attempt = 0; attempt < 2; attempt++)
+    {
+        listener->pipe = NULL;
+        RtlInitUnicodeString(&name, paths[attempt]);
+        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+        iosb.Status = STATUS_PENDING;
+        iosb.Information = 0;
+        iosb.Pointer = NULL;
+        status = NtCreateNamedPipeFile(&listener->pipe,
+                                       GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                                       &oa, &iosb,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                       FILE_OPEN_IF, 0,
+                                       FILE_PIPE_BYTE_STREAM_TYPE,
+                                       FILE_PIPE_BYTE_STREAM_MODE,
+                                       FILE_PIPE_QUEUE_OPERATION,
+                                       4, 4096, 65536, &default_timeout);
+        if (NT_SUCCESS(status))
+            return status;
+    }
+    return status;
+}
+
+static int wait_for_event(HANDLE event, int tick)
+{
+    for (;;)
+    {
+        LARGE_INTEGER delay;
+        NTSTATUS status;
+        delay.QuadPart = -(LONGLONG)NTVSD_POLL_INTERVAL_MS * 10000LL;
+        status = NtWaitForSingleObject(event, FALSE, &delay);
+        if (status == STATUS_TIMEOUT)
+        {
+            if (tick)
+                ntvsd_supervisor_tick(&g_sup);
+            continue;
+        }
+        return NT_SUCCESS(status) ? 0 : -1;
+    }
+}
+
+static NTSTATUS pipe_read_async(HANDLE pipe, HANDLE event, void *buffer,
+                                ULONG length, int tick)
+{
+    unsigned char *p = (unsigned char *)buffer;
+    ULONG total = 0;
+    while (total < length)
+    {
+        IO_STATUS_BLOCK iosb;
+        NTSTATUS status;
+        NtClearEvent(event);
+        iosb.Status = STATUS_PENDING;
+        iosb.Information = 0;
+        iosb.Pointer = NULL;
+        status = NtReadFile(pipe, event, NULL, NULL, &iosb, p + total,
+                            length - total, NULL, NULL);
+        if (status == STATUS_PIPE_LISTENING)
+        {
+            /* Overlapped server reads do not wait before a client connects;
+               Npfs reports the listening state instead. Keep the same pipe
+               instance and retry after a short idle poll. */
+            if (tick)
+                ntvsd_supervisor_tick(&g_sup);
+            ntvsd_sleep_ms(20);
+            continue;
+        }
+        if (status == STATUS_PENDING)
+        {
+            if (wait_for_event(event, tick) != 0)
+                return STATUS_UNSUCCESSFUL;
+            status = iosb.Status;
+        }
+        if (!NT_SUCCESS(status))
+            return status;
+        if (iosb.Information == 0)
+            return STATUS_PIPE_BROKEN;
+        total += (ULONG)iosb.Information;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS pipe_write_async(HANDLE pipe, HANDLE event, const void *buffer,
+                                 ULONG length)
+{
+    const unsigned char *p = (const unsigned char *)buffer;
+    ULONG total = 0;
+    while (total < length)
+    {
+        IO_STATUS_BLOCK iosb;
+        NTSTATUS status;
+        NtClearEvent(event);
+        iosb.Status = STATUS_PENDING;
+        iosb.Information = 0;
+        iosb.Pointer = NULL;
+        status = NtWriteFile(pipe, event, NULL, NULL, &iosb,
+                             (PVOID)(p + total), length - total, NULL, NULL);
+        if (status == STATUS_PENDING)
+        {
+            if (wait_for_event(event, 0) != 0)
+                return STATUS_UNSUCCESSFUL;
+            status = iosb.Status;
+        }
+        if (!NT_SUCCESS(status))
+            return status;
+        if (iosb.Information == 0)
+            return STATUS_PIPE_BROKEN;
+        total += (ULONG)iosb.Information;
+    }
+    return STATUS_SUCCESS;
+}
+
+static int reload_units(NtvsdOutput *out)
+{
+    char err[NTVSD_UNIT_ERR_MAX];
+    int count = ntvsd_units_reload(&g_sup, err, sizeof(err));
+    if (count < 0)
+    {
+        ntvsd_out_appendf(out, "Failed to reload units: %s\n", err);
+        return -1;
+    }
+    ntvsd_supervisor_tick(&g_sup);
+    return count;
+}
+
+static int split_request(char *request, char tokens[][NTVSD_UNIT_NAME_MAX],
+                         unsigned max_tokens, unsigned *out_count)
+{
+    char *p = request;
+    unsigned count = 0;
+
+    *out_count = 0;
+    for (;;)
+    {
+        size_t len = 0;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            p++;
+        if (*p == '\0')
+            break;
+        if (count >= max_tokens)
+            return -1;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+        {
+            if (len + 1 >= NTVSD_UNIT_NAME_MAX)
+                return -1;
+            tokens[count][len++] = *p++;
+        }
+        tokens[count][len] = '\0';
+        count++;
+    }
+    *out_count = count;
+    return 0;
+}
+
+static int handle_request(char *request, char *body, size_t body_cap,
+                          int *stop_daemon)
+{
+    char tokens[NTVSD_MAX_UNIT_WORDS][NTVSD_UNIT_NAME_MAX];
+    char args[NTVSD_MAX_ARGS][NTVSD_UNIT_NAME_MAX];
+    unsigned token_count = 0;
+    unsigned argc = 0;
+    unsigned i;
+    NtvsdOutput out;
+    const char *cmd;
+    int rc = 2;
+
+    *stop_daemon = 0;
+    ntvsd_out_init(&out, body, body_cap);
+    if (split_request(request, tokens, NTVSD_MAX_UNIT_WORDS, &token_count) != 0 ||
+        token_count == 0)
+    {
+        ntvsd_out_append(&out, "Malformed request.\n");
+        return 2;
+    }
+    cmd = tokens[0];
+    argc = token_count - 1;
+    if (argc > NTVSD_MAX_ARGS)
+    {
+        ntvsd_out_appendf(&out, "Too many arguments (max %u).\n", NTVSD_MAX_ARGS);
+        return 2;
+    }
+    for (i = 0; i < argc; i++)
+        memcpy(args[i], tokens[i + 1], NTVSD_UNIT_NAME_MAX);
+
+    if (ntvsd_ascii_ieq(cmd, "PING"))
+    {
+        ntvsd_out_append(&out, "pong\n");
+        return 0;
+    }
+    if (ntvsd_ascii_ieq(cmd, "RELOAD"))
+    {
+        int count = reload_units(&out);
+        if (count < 0)
+            return 1;
+        ntvsd_out_appendf(&out, "Loaded %d units.\n", count);
+        for (i = 0; i < g_sup.unit_count; i++)
+        {
+            if (g_sup.units[i].config.load_error[0] != '\0')
+                ntvsd_out_appendf(&out, "Bad unit %s: %s\n",
+                                  g_sup.units[i].config.name,
+                                  g_sup.units[i].config.load_error);
+        }
+        return 0;
+    }
+    if (ntvsd_ascii_ieq(cmd, "START"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        rc = ntvsd_cmd_start(&g_sup, args, argc, &out);
+        return rc;
+    }
+    if (ntvsd_ascii_ieq(cmd, "STOP"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        rc = ntvsd_cmd_stop(&g_sup, args, argc, &out);
+        return rc;
+    }
+    if (ntvsd_ascii_ieq(cmd, "RESTART"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        rc = ntvsd_cmd_restart(&g_sup, args, argc, &out);
+        return rc;
+    }
+    if (ntvsd_ascii_ieq(cmd, "STATUS"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        rc = ntvsd_cmd_status(&g_sup, args, argc, &out);
+        return rc;
+    }
+    if (ntvsd_ascii_ieq(cmd, "IS-ACTIVE"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        rc = ntvsd_cmd_is_active(&g_sup, args, argc, &out);
+        return rc;
+    }
+    if (ntvsd_ascii_ieq(cmd, "LIST-UNITS"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        ntvsd_units_list(&g_sup, &out, 0);
+        return 0;
+    }
+    if (ntvsd_ascii_ieq(cmd, "LIST-UNIT-FILES"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        ntvsd_units_list(&g_sup, &out, 1);
+        return 0;
+    }
+    if (ntvsd_ascii_ieq(cmd, "ENABLE"))
+    {
+        if (argc != 1)
+        {
+            ntvsd_out_append(&out, "enable expects exactly one unit name.\n");
+            return 2;
+        }
+        if (reload_units(&out) < 0)
+            return 1;
+        return ntvsd_enable_unit(&g_sup, args[0], 1, &out);
+    }
+    if (ntvsd_ascii_ieq(cmd, "DISABLE"))
+    {
+        if (argc != 1)
+        {
+            ntvsd_out_append(&out, "disable expects exactly one unit name.\n");
+            return 2;
+        }
+        if (reload_units(&out) < 0)
+            return 1;
+        return ntvsd_enable_unit(&g_sup, args[0], 0, &out);
+    }
+    if (ntvsd_ascii_ieq(cmd, "IS-ENABLED"))
+    {
+        if (argc != 1)
+        {
+            ntvsd_out_append(&out, "is-enabled expects exactly one unit name.\n");
+            return 2;
+        }
+        if (reload_units(&out) < 0)
+            return 1;
+        return ntvsd_enable_status(&g_sup, args[0], &out);
+    }
+    if (ntvsd_ascii_ieq(cmd, "BOOT"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        return ntvsd_cmd_boot(&g_sup, &out);
+    }
+    if (ntvsd_ascii_ieq(cmd, "EXIT"))
+    {
+        if (reload_units(&out) < 0)
+            return 1;
+        rc = ntvsd_cmd_exit(&g_sup, &out);
+        *stop_daemon = 1;
+        return rc;
+    }
+
+    ntvsd_out_appendf(&out, "Unknown command: %s\n", cmd);
+    return 2;
+}
+
+int ntvsd_run_daemon(void)
+{
+    HANDLE lock = NULL;
+    PipeListener listener;
+    char request[NTVSD_REQUEST_MAX + 1];
+    static char sendbuf[NTVSD_RESPONSE_MAX + 32];
+    int lock_state;
+    int stop_daemon = 0;
+
+    memset(&listener, 0, sizeof(listener));
+    ntvsd_supervisor_init(&g_sup);
+    ntvsd_create_dir(NTVSD_RUN_DIR);
+    ntvsd_create_dir(NTVSD_UNIT_DIR);
+    lock_state = acquire_instance_lock(&lock);
+    if (lock_state == 0)
+    {
+        print_daemon_error("ntvsd: a supervisor is already running.\n");
+        return 1;
+    }
+    if (lock_state < 0 || !lock)
+    {
+        print_daemon_error("ntvsd: cannot create supervisor lock in C:\\Windows\\ntvsd\\run.\n");
+        return 1;
+    }
+    {
+        char err[NTVSD_UNIT_ERR_MAX];
+        if (ntvsd_units_reload(&g_sup, err, sizeof(err)) < 0)
+        {
+            char line[260];
+            _snprintf(line, sizeof(line), "ntvsd: initial unit load failed: %s\n", err);
+            print_daemon_error(line);
+            NtClose(lock);
+            return 1;
+        }
+    }
+
+    for (;;)
+    {
+        NTSTATUS status = create_listener(&listener);
+        if (!NT_SUCCESS(status))
+        {
+            char line[160];
+            _snprintf(line, sizeof(line),
+                      "ntvsd: cannot create named pipe listener (pipe=0x%08X event=0x%08X).\n",
+                      (unsigned)status, (unsigned)g_event_status);
+            line[sizeof(line) - 1] = '\0';
+            print_daemon_error(line);
+            break;
+        }
+        {
+            ULONG len = 0;
+            HANDLE pipe = listener.pipe;
+
+            status = pipe_read_async(pipe, listener.event, &len, sizeof(len), 1);
+            if (NT_SUCCESS(status) && len > 0 && len < NTVSD_REQUEST_MAX &&
+                NT_SUCCESS(pipe_read_async(pipe, listener.event, request, len, 1)))
+            {
+                char body[NTVSD_RESPONSE_MAX - 32];
+                int rc;
+                int body_len;
+                ULONG prefix;
+                request[len] = '\0';
+                rc = handle_request(request, body, sizeof(body), &stop_daemon);
+                body_len = _snprintf(sendbuf + sizeof(prefix), NTVSD_RESPONSE_MAX,
+                                     "%d\n%s", rc, body);
+                if (body_len < 0)
+                {
+                    sendbuf[sizeof(prefix)] = '\0';
+                    body_len = _snprintf(sendbuf + sizeof(prefix),
+                                         NTVSD_RESPONSE_MAX, "%d\n", 1);
+                }
+                prefix = (ULONG)body_len;
+                memcpy(sendbuf, &prefix, sizeof(prefix));
+                status = pipe_write_async(pipe, listener.event, sendbuf,
+                                          (ULONG)body_len + sizeof(prefix));
+            }
+            NtClose(pipe);
+            listener.pipe = NULL;
+            ntvsd_supervisor_tick(&g_sup);
+        }
+        if (stop_daemon)
+            break;
+        ntvsd_sleep_ms(NTVSD_POLL_INTERVAL_MS);
+    }
+
+    if (listener.pipe)
+        NtClose(listener.pipe);
+    if (listener.event)
+        NtClose(listener.event);
+    if (lock)
+        NtClose(lock);
+    return 0;
+}

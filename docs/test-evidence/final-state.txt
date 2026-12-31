@@ -1,0 +1,33 @@
+BootExecute=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe boot | native Hello World!
+ntvsd.exe.sha256=CD2D8F23347EF8C549278B8F64A75BA54A679B657234F68DF7C42CF2C321CC9B
+ntvsd.exe.size=58880
+installed_file_count=24
+FILE boot-execute.original.txt 45
+FILE LICENSE 1069
+FILE ntvsd.exe 58880
+FILE README.md 9408
+FILE docs\CLI.md 6927
+FILE docs\DESIGN.md 16424
+FILE docs\TESTING.md 11153
+FILE docs\UNITS.md 12309
+FILE docs\images\auto-restart.png 52916
+FILE docs\images\boot-hook.png 12559
+FILE docs\images\clean-exit.png 48007
+FILE docs\images\enable-disable-boot.png 49905
+FILE docs\images\order-target.png 30269
+FILE docs\images\requires-stop-propagation.png 45720
+FILE docs\images\service-restart.png 46487
+FILE docs\images\target-stop-shared.png 50456
+FILE docs\test-evidence\group-stop.txt 85
+FILE docs\test-evidence\order-start.txt 121
+FILE docs\test-evidence\requires-stop.txt 56
+FILE docs\test-evidence\restart.txt 99
+FILE docs\test-evidence\service-trace.txt 1335
+FILE examples\units\hello.service 337
+FILE examples\units\hello.target 163
+FILE run\ntvsd.lock 0
+active_unit_files=0
+testrun_exists=False
+svc_stub_exists=False
+ntvsd_or_stub_processes=1
+PROC ntvsd 428

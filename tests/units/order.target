@@ -1,0 +1,4 @@
+[Unit]
+Description=Ordering target
+Wants=order-a.service order-b.service
+After=order-a.service order-b.service

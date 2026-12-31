@@ -1,0 +1,4 @@
+[Unit]
+Description=Weak dependency target
+Wants=broken.service
+After=broken.service

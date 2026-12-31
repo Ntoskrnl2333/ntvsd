@@ -1,0 +1,4 @@
+[Unit]
+Description=First target
+Wants=svc-one.service svc-two.service svc-shared.service
+After=svc-one.service svc-two.service svc-shared.service

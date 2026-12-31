@@ -1,0 +1,7 @@
+[Unit]
+Description=Cycle B
+After=cycle-a.service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name cycle-b --trace C:\Windows\ntvsd\testrun\trace.txt

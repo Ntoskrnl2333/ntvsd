@@ -1,0 +1,6 @@
+[Unit]
+Description=Order B
+
+[Service]
+Type=oneshot
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name order-b --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 20

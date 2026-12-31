@@ -1,0 +1,9 @@
+[Unit]
+Description=Auto-enabled service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name auto --trace C:\Windows\ntvsd\testrun\trace.txt
+
+[Install]
+WantedBy=default.target

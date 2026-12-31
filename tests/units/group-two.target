@@ -1,0 +1,4 @@
+[Unit]
+Description=Second target
+Wants=svc-shared.service
+After=svc-shared.service

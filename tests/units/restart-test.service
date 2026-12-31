@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart on failure
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name restart-test --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 150 --exit-code 3
+Restart=on-failure
+RestartSec=200ms

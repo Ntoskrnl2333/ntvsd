@@ -1,0 +1,22 @@
+# Build outputs
+build/
+objfre_*/
+objchk_*/
+*.obj
+*.pdb
+*.exe
+*.ilk
+*.pch
+*.log
+*.err
+*.wrn
+
+# Local verification artefacts
+.tmp/
+dist/
+tests/out/
+tests/**/out/
+*.signed
+
+# IDE / user files
+.vs/

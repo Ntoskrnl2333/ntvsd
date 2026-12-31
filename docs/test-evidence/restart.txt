@@ -1,0 +1,3 @@
+Restarting svc-shared.service...
+Stopped svc-shared.service.
+Started svc-shared.service (pid 628).
