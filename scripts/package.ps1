@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build ntvsd and assemble release zip files under dist\.
+    Build ntvsd and assemble release zip files plus SHA256SUMS.txt under dist\.
 #>
 [CmdletBinding()]
 param(
@@ -45,3 +45,16 @@ foreach ($arch in @('x64', 'x86')) {
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
     Write-Host "Packaged $zip"
 }
+
+# SHA-256 of every architecture archive, in a format accepted by sha256sum and
+# Get-FileHash-based release smoke tests.
+$checksumLines = @(
+    Get-ChildItem -LiteralPath (Join-Path $projectRoot 'dist') -Filter '*.zip' -File |
+        Sort-Object Name |
+        ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+        }
+)
+$checksumFile = Join-Path $projectRoot 'dist\SHA256SUMS.txt'
+[IO.File]::WriteAllLines($checksumFile, $checksumLines, [Text.Encoding]::ASCII)
+Write-Host "Packaged $checksumFile"

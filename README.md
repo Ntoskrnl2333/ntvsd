@@ -6,6 +6,7 @@ Windows Native Mode 的轻量服务管理器。它运行在 Win32 子系统启�
 - 安装目录：`C:\Windows\ntvsd\`
 - 产物：`Subsystem=Native`、入口 `NtProcessStartup`、只导入 `ntdll.dll` 的 x64/x86 可执行文件
 - 已在 Windows 10 Pro x64 虚拟机的 `BootExecute` / NativeShell v0.14.1 启动阶段实测
+- GitHub Actions：自动测试/构建，`main` 发布正式 Release，`develop` 发布 Pre-release，见 [docs/CI.md](docs/CI.md)
 
 ## 功能概览
 
@@ -52,13 +53,27 @@ pwsh scripts\test-host.ps1
 
 当前基线为 118 项检查全部通过。测试服务 `tests\svc_stub.c` 是只用于 VM 集成的 Native 小程序，不随发行包安装。
 
+## GitHub Actions CI 与发布
+
+工作流位于 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：
+
+- `push` 到 `main`：测试、构建、打包，并发布正式 Release，标签为 `v<version>`（版本号不变且标签已指向旧 commit 时使用 `v<version>+build.<run_number>`）。
+- `push` 到 `develop`：同样测试/构建/打包，并发布 Pre-release，标签为 `v<version>-pre.<run_number>`。
+- 面向 `main`/`develop` 的 PR 和 `workflow_dispatch` 只构建测试，不发布。
+- 构建机为 `windows-2022`；流水线通过 `scripts\ci\setup-wdk.ps1` 自动下载并解包 WDK 7.1.0，并缓存到 `C:\WinDDK\7600.16385.1`。首次运行因下载约 620 MB ISO 会较慢。
+- 发布资产：`ntvsd-<version>-x64.zip`、`ntvsd-<version>-x86.zip`、`SHA256SUMS.txt`。
+- `<version>` 来自 `src\main.c` 的 `NTVSD_VERSION`；新正式版本请先递增它。
+- `release` job 需要 `GITHUB_TOKEN` 具有 `contents: write`；工作流顶层默认只读，只有该 job 请求写权限。
+
+完整规则、标签策略和仓库权限设置见 [docs/CI.md](docs/CI.md)。
+
 ## 安装
 
 先打包：
 
 ```powershell
 pwsh scripts\package.ps1
-# 输出 dist\ntvsd-0.1.0-x64.zip 与 dist\ntvsd-0.1.0-x86.zip
+# 输出 dist\ntvsd-0.1.0-x64.zip、dist\ntvsd-0.1.0-x86.zip 与 dist\SHA256SUMS.txt
 ```
 
 在目标 Windows 的解压目录中，以管理员身份运行 PowerShell：
@@ -175,6 +190,7 @@ After=hello.service
 - [docs/UNITS.md](docs/UNITS.md)：service/target 文件格式与全部键
 - [docs/CLI.md](docs/CLI.md)：CLI、退出码、输出文件和 IPC 协议
 - [docs/TESTING.md](docs/TESTING.md)：宿主机与 Windows 10 VM 验证记录、真实输出与服务轨迹
+- [docs/CI.md](docs/CI.md)：GitHub Actions 构建、WDK 缓存、标签与 Release 发布规则
 - [docs/test-evidence/](docs/test-evidence/)：最终回归的输出和进程事件轨迹
 - [tests/units/](tests/units/)：24 个用于 VM 回归的 `.service` / `.target` 夹具
 
