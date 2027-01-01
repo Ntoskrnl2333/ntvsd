@@ -1,12 +1,10 @@
 /*
- * main.c - CLI client and Native-phase init entry point for ntvsd.
+ * main.c - CLI client and boot-time launcher for the resident ntvsd supervisor.
  *
- * A single ntvsd.exe is both the blocking Native-phase init ("init", launched
- * by BootExecute) and its command-line client. The client connects to the
- * already-running init, sends one framed request over a named pipe, prints the
- * response to the boot screen and returns the response's exit code. It never
- * starts a background manager: init owns the Native phase until the configured
- * session service ends.
+ * "init" is the BootExecute entry: it starts a copy of itself with --resident
+ * and returns immediately, allowing smss.exe to continue starting Win32. The
+ * resident copy owns the Native services and command pipe across the Win32
+ * phase. CLI commands only connect to that already-running copy.
  */
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +15,7 @@
 static void print_help(void)
 {
     ntvsd_print_ansi(
-        "ntvsd " NTVSD_VERSION " - Native Mode init and service manager\n"
+        "ntvsd " NTVSD_VERSION " - Native Mode resident service manager\n"
         "\n"
         "Usage: ntvsd [--output FILE] COMMAND [UNIT...]\n"
         "       ntvsd init\n"
@@ -37,10 +35,10 @@ static void print_help(void)
         "  is-enabled UNIT        Print enabled or disabled\n"
         "  daemon-reload          Reload unit files and enable links\n"
         "\n"
-        "Native-phase init:\n"
-        "  init                   Run as the blocking BootExecute init\n"
-        "  ping                   Check that the init is alive\n"
-        "  exit                   Stop all units and end the Native phase\n"
+        "Boot and supervisor:\n"
+        "  init                   Fork the resident supervisor and return (BootExecute)\n"
+        "  ping                   Check that the resident supervisor is alive\n"
+        "  exit                   Stop all units and exit the resident supervisor\n"
         "  help, version          Show this help or the version\n"
         "\n"
         "  --output FILE          Also write response text to FILE\n"
@@ -68,14 +66,14 @@ static int open_pipe_retry(HANDLE *pipe, unsigned attempts, unsigned delay_ms)
     return 0;
 }
 
-static int open_init_pipe(HANDLE *pipe_out)
+static int open_supervisor_pipe(HANDLE *pipe_out)
 {
-    /* The init owns the Native phase and is started only by BootExecute.
-       A short wait covers the window while it is creating its next pipe
-       instance. Clients must never start a background manager themselves. */
+    /* The resident supervisor is started by the boot-time init launcher (or
+       explicitly with --resident). A short wait covers the window while it is
+       creating its next pipe instance. Clients never start a supervisor. */
     if (open_pipe_retry(pipe_out, 30, 100))
         return 0;
-    ntvsd_print_ansi("ntvsd: init is not running.\n");
+    ntvsd_print_ansi("ntvsd: supervisor is not running.\n");
     return -1;
 }
 
@@ -91,19 +89,19 @@ static int send_request(HANDLE pipe, const char *request, char *response,
     status = ntvsd_pipe_send(pipe, request, (ULONG)strlen(request));
     if (!NT_SUCCESS(status))
     {
-        ntvsd_print_ansi("ntvsd: failed to send request to init.\n");
+        ntvsd_print_ansi("ntvsd: failed to send request to supervisor.\n");
         return -1;
     }
     status = ntvsd_pipe_recv(pipe, response, response_cap, response_len);
     if (!NT_SUCCESS(status))
     {
-        ntvsd_print_ansi("ntvsd: failed to receive reply from init.\n");
+        ntvsd_print_ansi("ntvsd: failed to receive reply from supervisor.\n");
         return -1;
     }
     newline = strchr(response, '\n');
     if (!newline)
     {
-        ntvsd_print_ansi("ntvsd: malformed reply from init.\n");
+        ntvsd_print_ansi("ntvsd: malformed reply from supervisor.\n");
         return -1;
     }
     p = response;
@@ -111,7 +109,7 @@ static int send_request(HANDLE pipe, const char *request, char *response,
     {
         if (*p < '0' || *p > '9')
         {
-            ntvsd_print_ansi("ntvsd: malformed reply code from init.\n");
+            ntvsd_print_ansi("ntvsd: malformed reply code from supervisor.\n");
             return -1;
         }
         code = code * 10 + (*p - '0');
@@ -151,7 +149,7 @@ static int run_remote_command(const char *command, int argc, char **argv,
                                   argv[i]);
     }
 
-    if (open_init_pipe(&pipe) != 0)
+    if (open_supervisor_pipe(&pipe) != 0)
         return 3;
     if (send_request(pipe, request, response, sizeof(response) - 1, &response_len,
                      &exit_code) != 0)
@@ -178,6 +176,42 @@ static int run_remote_command(const char *command, int argc, char **argv,
     return exit_code;
 }
 
+/* BootExecute entry: create the resident supervisor and return immediately.
+   The parent does not wait for default.target; its only job is to hand the
+   Native services to the detached child so Win32 startup is not blocked. */
+static int run_boot_init(void)
+{
+    char err[NTVSD_UNIT_ERR_MAX];
+    HANDLE process = NULL;
+    unsigned pid = 0;
+    NTSTATUS status;
+
+    ntvsd_create_dir(NTVSD_LOG_DIR);
+    status = ntvsd_spawn("\"" NTVSD_EXE_PATH "\" --resident", NULL,
+                         &process, &pid, err, sizeof(err));
+    if (!NT_SUCCESS(status))
+    {
+        char line[NTVSD_UNIT_ERR_MAX + 96];
+        ntvsd_log("init: cannot start resident supervisor: %s", err);
+        _snprintf(line, sizeof(line),
+                  "ntvsd init: cannot start resident supervisor: %s\n", err);
+        line[sizeof(line) - 1] = '\0';
+        ntvsd_print_ansi(line);
+        return 0;
+    }
+    if (process)
+        NtClose(process);
+    ntvsd_log("init: launched resident supervisor (pid %u)", pid);
+    {
+        char line[160];
+        _snprintf(line, sizeof(line),
+                  "ntvsd init: resident supervisor started (pid %u).\n", pid);
+        line[sizeof(line) - 1] = '\0';
+        ntvsd_print_ansi(line);
+    }
+    return 0;
+}
+
 int __cdecl main(int argc, char **argv)
 {
     const char *output_file = NULL;
@@ -186,7 +220,9 @@ int __cdecl main(int argc, char **argv)
     const char *remote = NULL;
 
     if (argc >= 2 && ntvsd_ascii_ieq(argv[1], "init"))
-        return ntvsd_run_init();
+        return run_boot_init();
+    if (argc >= 2 && ntvsd_ascii_ieq(argv[1], "--resident"))
+        return ntvsd_run_resident();
 
     while (argi < argc)
     {

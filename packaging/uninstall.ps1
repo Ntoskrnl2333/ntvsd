@@ -1,13 +1,13 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Remove the ntvsd init BootExecute hook and optionally the installation.
+    Remove the ntvsd BootExecute entry and optionally the installation.
 
 .DESCRIPTION
-    Removes the ntvsd init (or the legacy boot hook) from BootExecute. The
-    installer may have taken over the Native phase and removed other entries
-    (for example a NativeShell entry); -RestoreBoot restores the original list
-    saved in boot-execute.original.txt.
+    Removes C:\Windows\ntvsd\ntvsd.exe init (or the legacy boot hook) from
+    BootExecute. The installer may have removed other entries (for example a
+    NativeShell entry); -RestoreBoot restores the original list saved in
+    boot-execute.original.txt.
 
     -Purge deletes C:\Windows\ntvsd after checking that ntvsd is not running.
 #>
@@ -45,7 +45,7 @@ if ($RestoreBoot) {
 if ($Purge) {
     $running = Get-Process -Name ntvsd -ErrorAction SilentlyContinue
     if ($running) {
-        throw "ntvsd is still running. From NativeShell run 'C:\Windows\ntvsd\ntvsd.exe exit', then run uninstall again."
+        throw "ntvsd is still running. Stop the resident supervisor with a Native client ('C:\Windows\ntvsd\ntvsd.exe exit') or from Win32 with 'Stop-Process -Name ntvsd -Force' (the latter may leave services running), then run uninstall again."
     }
     if (Test-Path -LiteralPath $installDir) {
         Remove-Item -LiteralPath $installDir -Recurse -Force

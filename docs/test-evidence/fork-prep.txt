@@ -1,0 +1,10 @@
+FORK_PREP_START=2027-01-01T13:18:49.4261239+08:00
+BOOT_BEFORE=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init
+BOOT_AFTER=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init
+NTVSD_SHA256=AD00FA5CE03233A119F56C49AE32B02052A43BD8A3F05CACEF05064A318024BE
+UNITS=boot-hold.service,boot-mark.service,default.target
+DEFAULT_TARGET=[Unit] | Description=Native boot target (fork test) | Wants=boot-mark.service boot-hold.service | After=boot-mark.service boot-hold.service
+NATIVE_SHELL_UNIT_EXISTS=False
+NTVSD_PROCESSES=0
+STUB_SHA256=1D51E28CBD05149077D15EA0F4F2C6F0E61CA7021139BA1CCFC4910C43D2BCE1
+FORK_PREP_OK

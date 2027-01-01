@@ -1,7 +1,0 @@
-[Unit]
-Description=Native interactive session (test fixture)
-
-[Service]
-Type=simple
-Restart=no
-ExecStart=C:\Windows\System32\native.exe

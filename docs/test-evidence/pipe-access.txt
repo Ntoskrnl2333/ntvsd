@@ -1,0 +1,7 @@
+PIPE_CHECK_START=2027-01-01T13:24:08.6241309+08:00
+PIPES=ntvsd
+PIPE_COUNT=1
+CONNECT_ERROR=None System.Management.Automation.MethodInvocationException 使用“1”个参数调用“Connect”时发生异常:“对路径的访问被拒绝。”
+INNER=System.UnauthorizedAccessException 对路径的访问被拒绝。
+CONNECT_ERROR=Asynchronous System.Management.Automation.MethodInvocationException 使用“1”个参数调用“Connect”时发生异常:“对路径的访问被拒绝。”
+INNER=System.UnauthorizedAccessException 对路径的访问被拒绝。

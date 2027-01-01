@@ -19,7 +19,7 @@
 
 1. 检出代码，安装 Python 3（`actions/setup-python@v5`），供 WDK 下载/解包使用。
 2. 读取根目录的 `VERSION` 文件（唯一版本来源）并校验 SemVer 形式；写入 job output `version` 和 `VERSION` 环境变量。`scripts/build.ps1` 会从同一个文件生成编译期头文件。
-3. 运行 `scripts/test-host.ps1`：编译并运行宿主侧 unit 解析器测试（当前 139 项检查）。
+3. 运行 `scripts/test-host.ps1`：编译并运行宿主侧 unit 解析器测试（当前 118 项检查）。
 4. 恢复/保存 WDK 7.1.0 缓存：
    - 缓存路径：`C:\WinDDK\7600.16385.1`
    - 缓存 key：`wdk-7.1.0-windows-2022-v1`

@@ -82,6 +82,8 @@ static int start_service_job(NtvsdUnit *u, char *err, size_t errcap)
     if (cfg->load_error[0] != '\0')
     {
         rt_fail(u, cfg->load_error);
+        ntvsd_log("service %s: cannot start: %s", cfg->name,
+                  cfg->load_error);
         if (err)
             _snprintf(err, errcap, "%s", cfg->load_error);
         return 1;
@@ -93,6 +95,7 @@ static int start_service_job(NtvsdUnit *u, char *err, size_t errcap)
     if (!NT_SUCCESS(status))
     {
         rt_fail(u, local_err);
+        ntvsd_log("service %s: spawn failed: %s", cfg->name, local_err);
         if (err)
             _snprintf(err, errcap, "%s", local_err);
         return 1;
@@ -107,6 +110,7 @@ static int start_service_job(NtvsdUnit *u, char *err, size_t errcap)
         rt->has_exit_code = 0;
         rt->exit_code = 0;
         rt->last_error[0] = '\0';
+        ntvsd_log("service %s: started (pid %u)", cfg->name, pid);
         return 0;
     }
 
@@ -123,6 +127,7 @@ static int start_service_job(NtvsdUnit *u, char *err, size_t errcap)
             _snprintf(local_err, sizeof(local_err),
                       "wait for oneshot failed (0x%08X)", (unsigned)status);
             rt_fail(u, local_err);
+            ntvsd_log("service %s: %s", cfg->name, local_err);
             if (err)
                 _snprintf(err, errcap, "%s", local_err);
             return 1;
@@ -137,6 +142,7 @@ static int start_service_job(NtvsdUnit *u, char *err, size_t errcap)
             _snprintf(local_err, sizeof(local_err),
                       "start timed out after %u ms", cfg->timeout_start_ms);
             rt_fail(u, local_err);
+            ntvsd_log("service %s: %s", cfg->name, local_err);
             if (err)
                 _snprintf(err, errcap, "%s", local_err);
             return 1;
@@ -151,6 +157,7 @@ static int start_service_job(NtvsdUnit *u, char *err, size_t errcap)
             _snprintf(local_err, sizeof(local_err),
                       "oneshot exited with status %d", code);
             rt_fail(u, local_err);
+            ntvsd_log("service %s: %s", cfg->name, local_err);
             if (err)
                 _snprintf(err, errcap, "%s", local_err);
             return 1;
@@ -159,6 +166,8 @@ static int start_service_job(NtvsdUnit *u, char *err, size_t errcap)
         rt->last_error[0] = '\0';
         rt->state = cfg->remain_after_exit ? NTVSD_STATE_ACTIVE
                                            : NTVSD_STATE_INACTIVE;
+        ntvsd_log("service %s: oneshot exited with status %d", cfg->name,
+                  code);
         return 0;
     }
 }
@@ -172,6 +181,7 @@ static int start_target_job(NtvsdUnit *u, NtvsdOutput *out)
     u->runtime.started_ms = ntvsd_now_ms();
     u->runtime.last_error[0] = '\0';
     ntvsd_out_appendf(out, "Started %s (target).\n", u->config.name);
+    ntvsd_log("target %s: active", u->config.name);
     return 0;
 }
 
@@ -192,6 +202,8 @@ static int run_exec_stop(NtvsdUnit *u, NtvsdOutput *out)
     status = ntvsd_spawn(cfg->exec_stop, workdir, &proc, &pid, err, sizeof(err));
     if (!NT_SUCCESS(status))
     {
+        ntvsd_log("service %s: ExecStop failed to start: %s", cfg->name,
+                  err);
         ntvsd_out_appendf(out, "Warning: ExecStop for %s failed to start: %s\n",
                           cfg->name, err);
         return 0;
@@ -201,6 +213,8 @@ static int run_exec_stop(NtvsdUnit *u, NtvsdOutput *out)
     {
         int ignored = 0;
         ntvsd_terminate_process(proc, &ignored);
+        ntvsd_log("service %s: waiting for ExecStop failed; terminating it",
+                  cfg->name);
         ntvsd_out_appendf(out,
                           "Warning: waiting for ExecStop of %s failed; terminating it.\n",
                           cfg->name);
@@ -209,12 +223,16 @@ static int run_exec_stop(NtvsdUnit *u, NtvsdOutput *out)
     {
         int ignored = 0;
         ntvsd_terminate_process(proc, &ignored);
+        ntvsd_log("service %s: ExecStop timed out; terminating it",
+                  cfg->name);
         ntvsd_out_appendf(out,
                           "Warning: ExecStop for %s timed out; terminating it.\n",
                           cfg->name);
     }
     else if (code != 0)
     {
+        ntvsd_log("service %s: ExecStop exited with status %d", cfg->name,
+                  code);
         ntvsd_out_appendf(out, "Warning: ExecStop for %s exited with status %d.\n",
                           cfg->name, code);
     }
@@ -241,6 +259,7 @@ static int stop_service_unit(NtvsdUnit *u, NtvsdOutput *out, int report)
     was_active = rt->state == NTVSD_STATE_ACTIVE;
     rt->restart_pending = 0;
     rt->state = NTVSD_STATE_DEACTIVATING;
+    ntvsd_log("service %s: stopping", cfg->name);
 
     if (rt->process)
     {
@@ -272,6 +291,7 @@ static int stop_service_unit(NtvsdUnit *u, NtvsdOutput *out, int report)
             _snprintf(msg, sizeof(msg), "cannot terminate main process (0x%08X)",
                       (unsigned)status);
             rt_fail(u, msg);
+            ntvsd_log("service %s: %s", cfg->name, msg);
             if (report)
                 ntvsd_out_appendf(out, "Failed to stop %s: %s\n", cfg->name, msg);
             return 1;
@@ -287,6 +307,7 @@ static int stop_service_unit(NtvsdUnit *u, NtvsdOutput *out, int report)
     rt->last_error[0] = '\0';
     rt->has_exit_code = 0;
     rt->exit_code = 0;
+    ntvsd_log("service %s: stopped", cfg->name);
     if (report)
         ntvsd_out_appendf(out, "Stopped %s.\n", cfg->name);
     return 0;
@@ -793,6 +814,8 @@ static void schedule_restart(NtvsdUnit *u, unsigned long long now)
     u->runtime.state = NTVSD_STATE_ACTIVATING;
     u->runtime.restart_pending = 1;
     u->runtime.restart_at_ms = now + u->config.restart_ms;
+    ntvsd_log("service %s: restart scheduled in %u ms", u->config.name,
+              u->config.restart_ms);
 }
 
 void ntvsd_supervisor_tick(NtvsdSupervisor *sup)
@@ -823,6 +846,8 @@ void ntvsd_supervisor_tick(NtvsdSupervisor *sup)
             rt->pid = 0;
             rt->has_exit_code = 1;
             rt->exit_code = code;
+            ntvsd_log("service %s: process exited with status %d",
+                      u->config.name, code);
             if (code == 0)
             {
                 if (u->config.restart_policy == NTVSD_RESTART_ALWAYS)
@@ -874,12 +899,6 @@ void ntvsd_supervisor_tick(NtvsdSupervisor *sup)
         }
     }
 
-    /* The interactive session ending makes the init finish the Native
-       phase. A restart-pending session still counts as alive, so an
-       explicit Restart= policy keeps init in the session. */
-    if (sup->init_mode && sup->session_started && !sup->session_ended &&
-        ntvsd_init_session_ended(sup))
-        sup->session_ended = 1;
 }
 
 int ntvsd_supervisor_has_live_units(const NtvsdSupervisor *sup)
@@ -986,20 +1005,8 @@ int ntvsd_cmd_status(NtvsdSupervisor *sup, char args[][NTVSD_UNIT_NAME_MAX],
     unsigned a;
     if (argc == 0)
     {
-        int session_idx;
-        ntvsd_out_appendf(out, "ntvsd init: running\n");
+        ntvsd_out_appendf(out, "ntvsd supervisor: running\n");
         ntvsd_out_appendf(out, "units loaded: %u\n\n", sup->unit_count);
-        session_idx = sup->session_unit[0]
-                          ? ntvsd_unit_find(sup, sup->session_unit)
-                          : -1;
-        if (session_idx >= 0)
-            ntvsd_out_appendf(out, "native session: %s (%s)\n\n",
-                              sup->session_unit,
-                              ntvsd_state_name(
-                                  sup->units[session_idx].runtime.state));
-        else if (sup->session_unit[0])
-            ntvsd_out_appendf(out, "native session: %s (missing)\n\n",
-                              sup->session_unit);
         return ntvsd_units_list(sup, out, 0);
     }
     if (argc > NTVSD_MAX_ARGS)
@@ -1122,107 +1129,6 @@ int ntvsd_cmd_is_active(NtvsdSupervisor *sup,
     return all_active ? 0 : 3;
 }
 
-int ntvsd_init_resolve_session(NtvsdSupervisor *sup, char *err, size_t errcap)
-{
-    int target_idx;
-    int session_idx;
-    NtvsdUnitKind kind;
-
-    sup->init_mode = 1;
-    sup->session_started = 0;
-    sup->session_unit[0] = '\0';
-    sup->shutdown_requested = 0;
-
-    target_idx = ntvsd_unit_find(sup, "default.target");
-    if (target_idx < 0)
-    {
-        if (err && errcap)
-            _snprintf(err, errcap,
-                      "default.target is not installed");
-        return -1;
-    }
-    if (sup->units[target_idx].config.load_error[0] != '\0')
-    {
-        if (err && errcap)
-            _snprintf(err, errcap, "default.target: %s",
-                      sup->units[target_idx].config.load_error);
-        return -1;
-    }
-    if (sup->units[target_idx].config.session_unit[0] == '\0')
-    {
-        if (err && errcap)
-            _snprintf(err, errcap,
-                      "default.target has no Session=; no Native session is configured");
-        return -1;
-    }
-    if (!ntvsd_unit_name_valid(sup->units[target_idx].config.session_unit,
-                               &kind) ||
-        kind != NTVSD_UNIT_SERVICE)
-    {
-        if (err && errcap)
-            _snprintf(err, errcap,
-                      "default.target Session= must name a .service unit");
-        return -1;
-    }
-    session_idx = ntvsd_unit_find(sup,
-                                  sup->units[target_idx].config.session_unit);
-    if (session_idx < 0)
-    {
-        if (err && errcap)
-            _snprintf(err, errcap, "session unit %s is not installed",
-                      sup->units[target_idx].config.session_unit);
-        return -1;
-    }
-    if (sup->units[session_idx].config.load_error[0] != '\0')
-    {
-        if (err && errcap)
-            _snprintf(err, errcap, "session unit %s: %s",
-                      sup->units[session_idx].config.name,
-                      sup->units[session_idx].config.load_error);
-        return -1;
-    }
-    if (sup->units[session_idx].config.kind != NTVSD_UNIT_SERVICE ||
-        sup->units[session_idx].config.service_type != NTVSD_SERVICE_SIMPLE ||
-        !sup->units[session_idx].config.has_exec_start)
-    {
-        if (err && errcap)
-            _snprintf(err, errcap,
-                      "session unit %s must be a Type=simple service with ExecStart=",
-                      sup->units[session_idx].config.name);
-        return -1;
-    }
-    if (ntvsd_dep_contains(sup->units[target_idx].config.wants,
-                           sup->units[target_idx].config.wants_count,
-                           sup->units[session_idx].config.name) ||
-        ntvsd_dep_contains(sup->units[target_idx].config.requires,
-                           sup->units[target_idx].config.requires_count,
-                           sup->units[session_idx].config.name))
-    {
-        if (err && errcap)
-            _snprintf(err, errcap,
-                      "session unit %s must not be wanted or required by default.target; the init starts it after the target",
-                      sup->units[session_idx].config.name);
-        return -1;
-    }
-    _snprintf(sup->session_unit, sizeof(sup->session_unit), "%s",
-              sup->units[session_idx].config.name);
-    sup->session_unit[sizeof(sup->session_unit) - 1] = '\0';
-    return 0;
-}
-
-int ntvsd_init_session_ended(const NtvsdSupervisor *sup)
-{
-    int idx;
-
-    if (!sup->init_mode || !sup->session_started ||
-        sup->session_unit[0] == '\0')
-        return 0;
-    idx = ntvsd_unit_find(sup, sup->session_unit);
-    if (idx < 0)
-        return 1;
-    return !unit_is_active_like(&sup->units[idx]);
-}
-
 int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out)
 {
     int indices[NTVSD_MAX_UNITS];
@@ -1231,6 +1137,7 @@ int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out)
     int rc;
 
     sup->shutdown_requested = 1;
+    ntvsd_log("supervisor: stopping all units");
     for (i = 0; i < sup->unit_count; i++)
     {
         if (unit_needs_stop(&sup->units[i]))
@@ -1238,7 +1145,6 @@ int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out)
     }
     ntvsd_out_append(out, "Stopping all active units.\n");
     rc = count ? stop_indices(sup, indices, count, out, 1) : 0;
-    ntvsd_out_append(out,
-                     "ntvsd init exiting; control returns to smss.exe.\n");
+    ntvsd_out_append(out, "ntvsd supervisor exiting.\n");
     return rc;
 }

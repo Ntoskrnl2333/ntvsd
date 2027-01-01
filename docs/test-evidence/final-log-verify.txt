@@ -1,0 +1,23 @@
+LOG_VERIFY_START=2027-01-01T13:47:28.4920280+08:00
+SESSION_ID=1
+BOOT_EXECUTE=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init
+NTVSD_SHA256=F5319383F258309E10B2DC7E8CCD01476AD7FD2E9B66087D8B211546ECF8B811
+NATIVE_EXE_EXISTS=False
+MATCHING_PROCESSES=1
+PROCESS=ntvsd.exe PID=420 PPID=412 CMD="C:\Windows\ntvsd\ntvsd.exe" --resident
+RESIDENT_COUNT=1
+LAUNCHER_COUNT=0
+RESIDENT_PID=420 PARENT_PID=412 PARENT_EXISTS=False
+UNITS=
+LOG_EXISTS=True
+LOG_BYTES=361
+LOG_LINE_COUNT=6
+LOG_BEGIN
+LOG=2027-01-01 13:45:39.349 init: launched resident supervisor (pid 420)
+LOG=2027-01-01 13:45:39.368 supervisor: starting resident
+LOG=2027-01-01 13:45:39.368 supervisor: instance lock acquired
+LOG=2027-01-01 13:45:39.368 supervisor: loaded 0 units
+LOG=2027-01-01 13:45:39.558 supervisor: started without default.target
+LOG=2027-01-01 13:45:39.558 supervisor: command loop ready
+LOG_END
+LOG_VERIFY_OK

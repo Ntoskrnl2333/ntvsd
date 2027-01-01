@@ -29,7 +29,6 @@ C:\Windows\ntvsd\units\
 | `Before=` | 本单元应先于列出的单元启动。只有列出的单元也在同一事务中时才产生边。 |
 | `After=` | 本单元应在列出的单元之后启动。只有列出的单元也在同一事务中时才产生边。 |
 | `Conflicts=` | 冲突关系（对称）。同一启动事务内冲突直接报错；与已活动单元冲突时先停止对方。 |
-| `Session=` | 仅用于 target；必须是一个 `.service` 名。init 只读取 `default.target` 的值，见下文。 |
 
 ### 依赖与排序规则
 
@@ -45,25 +44,17 @@ C:\Windows\ntvsd\units\
 
 `Conflicts=` 在同一事务的任意两个成员之间发现时，事务在改变任何状态前失败。对事务外的活动冲突单元，ntvsd 先执行一次带传播的停止，成功后才启动事务。
 
-### Native 会话与 init 生命周期
+### `default.target` 与常驻 supervisor
 
-`default.target` 的 `Session=` 指定 Native 阶段的交互会话服务：
+`default.target` 是默认启动目标，没有 `Session=` 或“会话服务”概念。常驻 `--resident` supervisor 在启动时若找到 `default.target`，就启动它及其 `Requires=` / `Wants=` 闭包一次；之后继续监督 unit 并等待命令。
 
-```ini
-[Unit]
-Description=Native boot target
-Session=native-shell.service
-```
+- `ntvsd.exe init` 只是 BootExecute 引导器：创建日志目录、启动自身的 `--resident` 副本并立即返回。它不等待 supervisor 就绪，也不等待 `default.target`。
+- 找不到 `default.target` 时，supervisor 记录空闲启动并继续驻留；不会报致命错误，也不会退出。
+- `default.target` 启动失败只影响该次启动事务；supervisor 仍保持常驻。target 停止或所有服务退出也不会结束 supervisor。
+- `default.target` 不需要 `[Install]` 段。旧 unit 中的 `Session=` 现在按未知键忽略；安装器会对此和遗留的 `native-shell.service` 发出警告，但不会自动改写或删除这些文件。
+- 需要交互会话或 CLI 时，由另一个 Native 进程连接 supervisor 的命名管道；ntvsd 不提供 shell，也不依赖 NativeShell。
 
-- `Session=` 只允许写在 target 中，且必须引用 `.service`；解析器会拒绝其他值。其他 target 上的 `Session=` 不参与 init 生命周期。
-- `default.target` 不存在、没有 `Session=`、会话服务缺失、加载失败或不是 `Type=simple` 时，init 在启动画面报告错误并返回；它不会启动目标，也不会阻塞 `smss.exe`。
-- init 先完成 `default.target` 的整个启动事务，然后才启动会话服务；会话服务自己的依赖闭包仍会被正常处理。
-- 会话服务不能直接出现在 `default.target` 的 `Wants=` / `Requires=` 中（包括通过 `WantedBy=default.target` 的启用标记）；init 会把这种配置视为错误，以免会话在启动早期被提前拉起。不要对会话服务执行 `enable`。
-- 会话服务退出（任何退出码）且没有待执行的重启时，Native 阶段结束。init 停止所有 unit，然后退出；`smss.exe` 继续启动 Win32。
-- 若会话服务配置了 `Restart=always`，或配置了 `Restart=on-failure` 且以非零状态退出，init 会按 `RestartSec=` 重启它并继续 Native 阶段。此时需要显式停止会话服务或执行 `ntvsd.exe exit` 才能进入 Win32。
-- 停止会话服务（`stop native-shell.service`）或执行 `ntvsd.exe exit` 都会结束 Native 阶段。NativeShell 自带的 `exit` 只结束 shell 进程，init 随后自动完成清理和交接。
-
-会话服务不需要 `[Install]` 段。init 不会枚举 Win32 进程，也不会在 Win32 启动后继续运行。
+supervisor 持续运行到显式 `exit`、遇到管道监听等致命错误、被终止或系统关闭。其退出语义见下文“supervisor 退出”。
 
 ## 3. `[Service]`
 
@@ -88,7 +79,7 @@ Session=native-shell.service
 ### 进程环境
 
 - 只允许 Native 映像：PE `Subsystem=1`、与 ntvsd 当前架构一致、不是 DLL。校验在创建子进程前完成，`RtlCreateUserProcess` 返回后再检查一次。
-- 子进程使用空环境块（与 NativeShell 启动子进程的行为一致）；没有 `Environment=`。
+- 子进程使用空环境块；没有 `Environment=`。
 - 子进程由 `RtlCreateUserProcess` 创建，随后 `NtResumeThread`。没有标准输入输出重定向；ntvsd 不捕获服务输出。
 - 服务若要观测，请写给自己的文件或使用 `NtDisplayString`。
 - 启动失败（不可读、非 Native、错架构、DLL、`RtlCreateUserProcess` 错误）会把服务置为 `failed` 并记录简短错误原因。
@@ -96,7 +87,7 @@ Session=native-shell.service
 ### `Type=simple`
 
 1. 启动 job 创建进程成功后立即返回，状态为 `active (running)`，显示 PID。
-2. init 轮询进程句柄检测退出：
+2. supervisor 轮询进程句柄检测退出：
    - 退出码 0：`Restart=always` 时进入 `activating (auto-restart)`，否则 `inactive`。
    - 非零退出码：`failed`；若 `Restart=on-failure` 或 `always`，进入 `activating (auto-restart)`。
 3. 自动重启在 `RestartSec=` 之后再次执行启动；再次 exec 失败也会按策略继续重试。
@@ -137,7 +128,7 @@ Session=native-shell.service
 - 要求所列 target 已安装、是合法 target 且没有加载错误；
 - 创建目录 `C:\Windows\ntvsd\units\<target>.wants\` 或 `.requires\` 和空标记文件；
 - 重复 enable 是幂等的；没有任何 `WantedBy=` / `RequiredBy=` 时报错；
-- 完成后 init 重新加载 unit，标记文件成为该 target 的 `Wants=` / `Requires=` 条目。
+- 完成后 supervisor 重新加载 unit，标记文件成为该 target 的 `Wants=` / `Requires=` 条目。
 
 `disable UNIT` 移除该 unit 的已知 target 标记，并扫描 `units\` 下所有 `.wants` / `.requires` 目录删除指向本 unit 的标记文件。即使 target 文件已删除，也能清理残留标记。标记文件不是符号链接，跨文件系统/权限环境更简单。
 
@@ -169,15 +160,16 @@ Session=native-shell.service
 - 对 service，只停止该服务本身，再启动它；依赖者保持运行。
 - 先执行停止阶段；停止阶段失败则不进入启动阶段。
 
-### Native 阶段结束
+### supervisor 退出
 
-init 在以下任一情况发生后停止所有 unit 并退出：
+常驻 supervisor 在以下情况结束：
 
-- `default.target` 的 `Session=` 服务不再处于 active、运行中或待重启状态（包括它正常退出、启动失败、被 `stop`）；
-- CLI 执行了 `exit` / `manager-exit`；
-- 内部管道监听失败等致命 init 错误（仍会先尝试停止所有 unit）。
+- 收到 `exit`（别名 `manager-exit`）：对仍活动、失败或待重启的 unit 执行全量停止（`ExecStop=` 与 `TimeoutStopSec=` 生效，最后用 `NtTerminateProcess` 结束主进程），随后关闭管道和锁并退出。
+- 管道监听失败等致命运行时错误：同样先尽力停止全部 unit，再退出。
+- 初始实例锁冲突、锁文件无法创建或 unit 目录初次加载失败：记录原因后退出；此时尚未启动任何服务。
+- 被外部强制结束或系统关闭：不会走上述停止事务，`ExecStop=` 不保证运行，已启动的服务进程可能残留。
 
-停止时使用与 `exit` 相同的全量停止事务：`ExecStop=` 仍会运行，`TimeoutStopSec=` 仍生效，最后才用 `NtTerminateProcess` 结束主进程。停止失败只会记录在启动画面，init 仍会返回 `smss.exe`，避免把启动阶段永远卡住。会话服务如果正处于 `RestartSec=` 等待或正在重启，则不算结束。
+停止失败会打印并记录，但不会阻止 supervisor 退出。`default.target` 不存在或启动失败、target 被停止、所有 unit 变为 inactive，都不属于退出条件。
 
 ## 6. 状态名
 
@@ -244,22 +236,24 @@ After=svc-shared.service
 
 完整可运行夹具见 [tests/units/](../tests/units/)。
 
-init 会话与默认目标的最小示例：
+`default.target` 与常驻服务的常用示例（服务可执行文件需自行提供）：
 
 ```ini
 # default.target
 [Unit]
 Description=Native boot target
-Session=native-shell.service
+Wants=hello.service
+After=hello.service
 ```
 
 ```ini
-# native-shell.service
+# hello.service
 [Unit]
-Description=Native interactive session
+Description=Long-running Native service
 
 [Service]
 Type=simple
-Restart=no
-ExecStart=C:\Windows\System32\native.exe
+Restart=on-failure
+RestartSec=2s
+ExecStart=C:\Windows\ntvsd\bin\hello-native.exe
 ```

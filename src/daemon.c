@@ -1,5 +1,5 @@
 /*
- * daemon.c - the blocking Native-phase init and its named-pipe command server.
+ * daemon.c - the resident Native supervisor and its named-pipe command server.
  */
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +43,7 @@ static int acquire_instance_lock(HANDLE *out)
 static void print_daemon_error(const char *text)
 {
     ntvsd_print_ansi(text);
+    ntvsd_log("%s", text);
 }
 
 static NTSTATUS create_listener(PipeListener *listener)
@@ -104,11 +105,7 @@ static int wait_for_event(HANDLE event, int tick)
         if (status == STATUS_TIMEOUT)
         {
             if (tick)
-            {
                 ntvsd_supervisor_tick(&g_sup);
-                if (g_sup.session_ended)
-                    return -1;
-            }
             continue;
         }
         return NT_SUCCESS(status) ? 0 : -1;
@@ -136,11 +133,7 @@ static NTSTATUS pipe_read_async(HANDLE pipe, HANDLE event, void *buffer,
                Npfs reports the listening state instead. Keep the same pipe
                instance and retry after a short idle poll. */
             if (tick)
-            {
                 ntvsd_supervisor_tick(&g_sup);
-                if (g_sup.session_ended)
-                    return STATUS_UNSUCCESSFUL;
-            }
             ntvsd_sleep_ms(20);
             continue;
         }
@@ -376,27 +369,23 @@ static int handle_request(char *request, char *body, size_t body_cap,
     return 2;
 }
 
-/* Stop every unit, print the end of the Native phase, and return to smss.exe
-   so the Win32 subsystem can start. */
-static int init_finish(const char *notice)
+/* Stop all units when the resident supervisor has to leave because its pipe
+   listener failed. A normal EXIT request has already run ntvsd_cmd_exit(). */
+static int resident_finish(const char *notice)
 {
     static char buffer[NTVSD_RESPONSE_MAX];
     NtvsdOutput out;
 
     if (notice && notice[0])
-    {
-        ntvsd_print_ansi("\n");
         ntvsd_print_ansi(notice);
-    }
     ntvsd_out_init(&out, buffer, sizeof(buffer));
     ntvsd_cmd_exit(&g_sup, &out);
     if (out.len)
         ntvsd_print_ansi(out.buf);
-    ntvsd_print_ansi("\nNative phase ended; continuing with Win32 boot.\n");
     return 0;
 }
 
-int ntvsd_run_init(void)
+int ntvsd_run_resident(void)
 {
     HANDLE lock = NULL;
     PipeListener listener;
@@ -409,93 +398,68 @@ int ntvsd_run_init(void)
     ntvsd_supervisor_init(&g_sup);
     ntvsd_create_dir(NTVSD_RUN_DIR);
     ntvsd_create_dir(NTVSD_UNIT_DIR);
+    ntvsd_create_dir(NTVSD_LOG_DIR);
+    ntvsd_log("supervisor: starting resident");
     lock_state = acquire_instance_lock(&lock);
     if (lock_state == 0)
     {
-        print_daemon_error("ntvsd init: another ntvsd init is already running.\n");
+        print_daemon_error("ntvsd supervisor: another instance is already running.\n");
         return 0;
     }
     if (lock_state < 0 || !lock)
     {
-        print_daemon_error("ntvsd init: cannot create the instance lock in C:\\Windows\\ntvsd\\run.\n");
+        print_daemon_error("ntvsd supervisor: cannot create the instance lock in C:\\Windows\\ntvsd\\run.\n");
         return 0;
     }
+    ntvsd_log("supervisor: instance lock acquired");
     {
         char err[NTVSD_UNIT_ERR_MAX];
         if (ntvsd_units_reload(&g_sup, err, sizeof(err)) < 0)
         {
             char line[260];
-            _snprintf(line, sizeof(line), "ntvsd init: initial unit load failed: %s\n", err);
+            _snprintf(line, sizeof(line), "ntvsd supervisor: initial unit load failed: %s\n", err);
             print_daemon_error(line);
             NtClose(lock);
             return 0;
         }
     }
+    ntvsd_log("supervisor: loaded %u units", g_sup.unit_count);
 
+    /* The boot launcher has already returned to smss.exe. Start the boot
+       target here and stay resident across the Win32 phase. */
     {
-        char err[NTVSD_UNIT_ERR_MAX];
-        static char boot_buffer[NTVSD_RESPONSE_MAX];
-        NtvsdOutput boot_out;
-        char line[NTVSD_UNIT_ERR_MAX + 160];
-        char args[1][NTVSD_UNIT_NAME_MAX];
-        int target_rc;
-        int session_rc;
-
-        if (ntvsd_init_resolve_session(&g_sup, err, sizeof(err)) != 0)
+        int target_idx = ntvsd_unit_find(&g_sup, "default.target");
+        if (target_idx >= 0)
         {
-            _snprintf(line, sizeof(line),
-                      "ntvsd init: %s.\nntvsd init: not entering the Native phase; continuing with Win32 boot.\n",
-                      err);
-            line[sizeof(line) - 1] = '\0';
-            print_daemon_error(line);
-            NtClose(lock);
-            return 0;
+            static char boot_buffer[NTVSD_RESPONSE_MAX];
+            NtvsdOutput boot_out;
+            char args[1][NTVSD_UNIT_NAME_MAX];
+            int target_rc;
+
+            ntvsd_out_init(&boot_out, boot_buffer, sizeof(boot_buffer));
+            ntvsd_out_append(&boot_out, "Starting default.target.\n");
+            ntvsd_log("supervisor: starting default.target");
+            _snprintf(args[0], sizeof(args[0]), "%s", "default.target");
+            target_rc = ntvsd_cmd_start(&g_sup, args, 1, &boot_out);
+            if (target_rc != 0)
+                ntvsd_out_append(&boot_out,
+                                 "Warning: default.target did not start completely.\n");
+            ntvsd_log("supervisor: default.target start rc=%d", target_rc);
+            if (boot_out.len)
+                ntvsd_print_ansi(boot_out.buf);
         }
-        ntvsd_out_init(&boot_out, boot_buffer, sizeof(boot_buffer));
-        ntvsd_out_append(&boot_out, "Starting default.target.\n");
-        _snprintf(args[0], sizeof(args[0]), "%s", "default.target");
-        target_rc = ntvsd_cmd_start(&g_sup, args, 1, &boot_out);
-        if (target_rc != 0)
-            ntvsd_out_append(&boot_out,
-                             "Warning: default.target did not start completely.\n");
-        if (boot_out.len)
-            ntvsd_print_ansi(boot_out.buf);
-
-        ntvsd_out_init(&boot_out, boot_buffer, sizeof(boot_buffer));
-        ntvsd_out_appendf(&boot_out, "Starting Native session %s.\n",
-                          g_sup.session_unit);
-        ntvsd_print_ansi(boot_out.buf);
-
-        ntvsd_out_init(&boot_out, boot_buffer, sizeof(boot_buffer));
-        _snprintf(args[0], sizeof(args[0]), "%s", g_sup.session_unit);
-        session_rc = ntvsd_cmd_start(&g_sup, args, 1, &boot_out);
-        g_sup.session_started = 1;
-        if (session_rc != 0)
+        else
         {
-            ntvsd_out_appendf(&boot_out,
-                              "Warning: Native session %s failed to start.\n",
-                              g_sup.session_unit);
-            ntvsd_print_ansi(boot_out.buf);
+            ntvsd_print_ansi("ntvsd supervisor started; no default.target is installed.\n");
+            ntvsd_log("supervisor: started without default.target");
         }
         ntvsd_supervisor_tick(&g_sup);
-        if (g_sup.session_ended)
-        {
-            init_finish("Native session ended before the command loop started.\n");
-            NtClose(lock);
-            return 0;
-        }
     }
+    ntvsd_log("supervisor: command loop ready");
 
     for (;;)
     {
-        NTSTATUS status;
-
-        if (g_sup.session_ended)
-        {
-            init_finish("Native session ended.\n");
-            break;
-        }
-        status = create_listener(&listener);
+        NTSTATUS status = create_listener(&listener);
         if (!NT_SUCCESS(status))
         {
             char line[160];
@@ -504,7 +468,7 @@ int ntvsd_run_init(void)
                       (unsigned)status, (unsigned)g_event_status);
             line[sizeof(line) - 1] = '\0';
             print_daemon_error(line);
-            init_finish("ntvsd init: stopping all units after the pipe failure.\n");
+            resident_finish("ntvsd supervisor: stopping all units after the pipe failure.\n");
             break;
         }
         {
@@ -521,6 +485,7 @@ int ntvsd_run_init(void)
                 ULONG prefix;
                 request[len] = '\0';
                 rc = handle_request(request, body, sizeof(body), &stop_daemon);
+                ntvsd_log("command: %s -> %d\n%s", request, rc, body);
                 body_len = _snprintf(sendbuf + sizeof(prefix), NTVSD_RESPONSE_MAX,
                                      "%d\n%s", rc, body);
                 if (body_len < 0)
@@ -537,18 +502,9 @@ int ntvsd_run_init(void)
             NtClose(pipe);
             listener.pipe = NULL;
             ntvsd_supervisor_tick(&g_sup);
-            if (stop_daemon)
-            {
-                /* EXIT already ran ntvsd_cmd_exit() and the CLI printed its
-                   reply. The init just has to return to smss.exe. */
-                break;
-            }
-            if (g_sup.session_ended)
-            {
-                init_finish("Native session ended.\n");
-                break;
-            }
         }
+        if (stop_daemon)
+            break;
         ntvsd_sleep_ms(NTVSD_POLL_INTERVAL_MS);
     }
 
@@ -558,5 +514,6 @@ int ntvsd_run_init(void)
         NtClose(listener.event);
     if (lock)
         NtClose(lock);
+    ntvsd_log("supervisor: exited");
     return 0;
 }

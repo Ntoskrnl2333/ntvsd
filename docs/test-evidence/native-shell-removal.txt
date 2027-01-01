@@ -1,0 +1,19 @@
+CLEANUP_START=2027-01-01T13:28:53.5889489+08:00
+BOOT_BEFORE=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init | native Hello World!
+NTVSD_BEFORE=424
+STUB_BEFORE=448
+TRACE_BEFORE=START boot-mark pid=432 || EXIT boot-mark code=0 || START boot-hold pid=448
+NATIVE_FILES_BEFORE=native.exe
+REMOVED=C:\Windows\System32\native.exe
+NATIVE_FILES_AFTER=
+REMOVED_UNIT=boot-mark.service
+REMOVED_UNIT=boot-hold.service
+REMOVED_UNIT=default.target
+REMOVED_BACKUP=boot-execute.original.txt
+BOOT_AFTER=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init
+UNITS_AFTER=
+NTVSD_SHA256=AD00FA5CE03233A119F56C49AE32B02052A43BD8A3F05CACEF05064A318024BE
+NTVSD_PROCESSES=0
+TESTRUN_EXISTS=False
+STUB_EXISTS=False
+CLEANUP_OK

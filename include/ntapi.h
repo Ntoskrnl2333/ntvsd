@@ -98,6 +98,17 @@ typedef struct _FILE_STANDARD_INFORMATION {
     BOOLEAN Directory;
 } FILE_STANDARD_INFORMATION, *PFILE_STANDARD_INFORMATION;
 
+typedef struct _TIME_FIELDS {
+    SHORT Year;
+    SHORT Month;
+    SHORT Day;
+    SHORT Hour;
+    SHORT Minute;
+    SHORT Second;
+    SHORT Milliseconds;
+    SHORT Weekday;
+} TIME_FIELDS, *PTIME_FIELDS;
+
 typedef struct _FILE_DIRECTORY_INFORMATION {
     ULONG NextEntryOffset;
     ULONG FileIndex;
@@ -263,6 +274,10 @@ NTSYSAPI NTSTATUS NTAPI NtWaitForSingleObject(
     HANDLE Object, BOOLEAN Alertable, PLARGE_INTEGER Timeout);
 NTSYSAPI NTSTATUS NTAPI NtClose(HANDLE Handle);
 NTSYSAPI NTSTATUS NTAPI NtQuerySystemTime(PLARGE_INTEGER SystemTime);
+NTSYSAPI VOID NTAPI RtlSystemTimeToLocalTime(PLARGE_INTEGER SystemTime,
+                                             PLARGE_INTEGER LocalTime);
+NTSYSAPI VOID NTAPI RtlTimeToTimeFields(PLARGE_INTEGER Time,
+                                        PTIME_FIELDS TimeFields);
 NTSYSAPI NTSTATUS NTAPI NtDelayExecution(
     BOOLEAN Alertable, PLARGE_INTEGER DelayInterval);
 NTSYSAPI NTSTATUS NTAPI NtTerminateProcess(HANDLE ProcessHandle,

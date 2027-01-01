@@ -1,35 +1,28 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Install ntvsd into C:\Windows\ntvsd and optionally make it the Native-phase init.
+    Install ntvsd into C:\Windows\ntvsd and optionally make it the Native boot entry.
 
 .DESCRIPTION
     The package directory must contain ntvsd.exe next to this script. Existing
-    units in C:\Windows\ntvsd\units are preserved, and example units are never
+    units in C:\Windows\ntvsd\units are preserved and example units are never
     copied into the active unit directory.
 
-    -RegisterBoot takes over the Native phase: it sets BootExecute to the
-    standard autocheck entry followed by "C:\Windows\ntvsd\ntvsd.exe init".
-    The previous BootExecute list is saved to boot-execute.original.txt.
-    Because BootExecute entries are blocking, other Native shell entries must
-    no longer be started by smss: the init starts the Native session itself.
-    Model previous entries as units (or run them manually).
+    -RegisterBoot replaces BootExecute with the autocheck entry followed by
+    "C:\Windows\ntvsd\ntvsd.exe init" and saves the previous list to
+    boot-execute.original.txt. Other non-autocheck entries (including a
+    NativeShell entry) are removed because NativeShell is no longer used.
 
-    -SessionExec supplies the ExecStart= command for the interactive Native
-    session. The installer writes units\native-shell.service and, when needed,
-    units\default.target with Session=native-shell.service. The executable must
-    exist now; it must be a Native (Subsystem=1) program. Without -SessionExec,
-    an existing default.target must already contain a Session= service.
-
-    BootExecute is edited only with -RegisterBoot. Configure a session only
-    when -SessionExec is supplied.
+    The init entry forks a resident copy of itself (ntvsd.exe --resident) and
+    immediately returns, so smss.exe can continue starting Win32. The resident
+    copy starts default.target when present, supervises Native services and
+    keeps serving the command pipe during the Win32 phase. The installer does
+    not create default.target or any session service.
 #>
 [CmdletBinding()]
 param(
     [string]$SourceDir = $PSScriptRoot,
-    [switch]$RegisterBoot,
-    [string]$SessionExec = '',
-    [string]$SessionUnit = ''
+    [switch]$RegisterBoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,43 +32,17 @@ $sourceExe = Join-Path $SourceDir 'ntvsd.exe'
 $smKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
 $hook = 'C:\Windows\ntvsd\ntvsd.exe init'
 $backup = Join-Path $installDir 'boot-execute.original.txt'
-$sessionPattern = '(?i)^C:\\Windows\\ntvsd\\ntvsd\.exe\s+(?:boot|init)$'
-
-function Get-TargetSession {
-    param([string]$Path)
-    $match = Select-String -LiteralPath $Path -Pattern '^\s*Session\s*=\s*(\S+)\s*$' | Select-Object -First 1
-    if (-not $match) { return '' }
-    return $match.Matches[0].Groups[1].Value
-}
-
-function Assert-SessionService {
-    param([string]$Path, [string]$Name)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Session service was not found: $Path"
-    }
-    $text = Get-Content -LiteralPath $Path -Raw
-    if ($text -notmatch '(?im)^\s*ExecStart\s*=\s*\S') {
-        throw "$Name has no ExecStart=."
-    }
-    if ($text -match '(?im)^\s*Type\s*=\s*(\S+)') {
-        if ($Matches[1] -ne 'simple') {
-            throw "$Name must use Type=simple; found Type=$($Matches[1])."
-        }
-    }
-    if ($text -match '(?im)^\s*Restart\s*=\s*always\s*$') {
-        Write-Warning "$Name uses Restart=always; the init will keep the Native phase alive across session restarts."
-    }
-}
+$hookPattern = '(?i)^C:\\Windows\\ntvsd\\ntvsd\.exe\s+(?:boot|init)$'
 
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
     throw "ntvsd.exe was not found next to install.ps1: $sourceExe"
 }
 $running = Get-Process -Name ntvsd -ErrorAction SilentlyContinue
 if ($running) {
-    throw "ntvsd is running. From NativeShell run 'C:\Windows\ntvsd\ntvsd.exe exit', then retry the installer."
+    throw "ntvsd is running. Stop it first: from Win32 run 'Stop-Process -Name ntvsd -Force', or from a Native client run 'C:\Windows\ntvsd\ntvsd.exe exit'."
 }
 
-New-Item -ItemType Directory -Force -Path $installDir, $unitDir, (Join-Path $installDir 'run') | Out-Null
+New-Item -ItemType Directory -Force -Path $installDir, $unitDir, (Join-Path $installDir 'run'), (Join-Path $installDir 'logs') | Out-Null
 Copy-Item -LiteralPath $sourceExe -Destination (Join-Path $installDir 'ntvsd.exe') -Force
 foreach ($item in @('README.md', 'LICENSE', 'VERSION', 'docs', 'examples')) {
     $src = Join-Path $SourceDir $item
@@ -84,89 +51,16 @@ foreach ($item in @('README.md', 'LICENSE', 'VERSION', 'docs', 'examples')) {
     }
 }
 
-if ($SessionUnit -or $SessionExec) {
-    if (-not $SessionUnit) { $SessionUnit = 'native-shell.service' }
-    if ($SessionUnit.Length -ge 80 -or
-        $SessionUnit -notmatch '^[A-Za-z0-9_.@-]+\.service$' -or
-        $SessionUnit -match '\.\.') {
-        throw "SessionUnit is not a valid .service unit name: $SessionUnit"
-    }
-    if ($SessionUnit -eq 'default.target') {
-        throw 'SessionUnit cannot be default.target.'
-    }
-}
-
 $targetPath = Join-Path $unitDir 'default.target'
-
-if ($SessionExec) {
-    if ($SessionExec -match '[\r\n]') {
-        throw 'SessionExec must be a single line.'
+if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
+    if (Select-String -LiteralPath $targetPath -Pattern '^\s*Session\s*=' -Quiet) {
+        Write-Warning 'default.target still contains Session=. That key is obsolete and ignored; remove it.'
     }
-    $SessionExec = $SessionExec.Trim()
-    if ($SessionExec -match '^"([A-Za-z]:\\[^"]+)"') {
-        $sessionImage = $Matches[1]
-    } elseif ($SessionExec -match '^([A-Za-z]:\\[^ ]+)') {
-        $sessionImage = $Matches[1]
-    } else {
-        throw 'SessionExec must start with an absolute drive path (quote it when the path contains spaces).'
-    }
-    if (-not (Test-Path -LiteralPath $sessionImage -PathType Leaf)) {
-        throw "Session executable was not found: $sessionImage"
-    }
-
-    $servicePath = Join-Path $unitDir $SessionUnit
-    $serviceLines = @(
-        '# Generated by ntvsd install.ps1 for the Native-phase session.',
-        '[Unit]',
-        'Description=Native interactive session',
-        '',
-        '[Service]',
-        'Type=simple',
-        'Restart=no',
-        ('ExecStart=' + $SessionExec)
-    )
-    $serviceText = ($serviceLines -join "`r`n") + "`r`n"
-    if (Test-Path -LiteralPath $servicePath -PathType Leaf) {
-        $existing = (Get-Content -LiteralPath $servicePath -Raw).Replace("`r`n", "`n").Trim()
-        if ($existing -ne $serviceText.Replace("`r`n", "`n").Trim()) {
-            throw "$servicePath already exists with different content. Edit it or choose another SessionUnit."
-        }
-        Write-Host "Units:     session service $SessionUnit already configured"
-    } else {
-        [IO.File]::WriteAllText($servicePath, $serviceText, [Text.Encoding]::ASCII)
-        Write-Host "Units:     wrote $servicePath"
-    }
-    Assert-SessionService -Path $servicePath -Name $SessionUnit
-
-    if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
-        $configured = Get-TargetSession -Path $targetPath
-        if (-not $configured) {
-            throw "default.target exists but has no Session=. Add 'Session=$SessionUnit' to its [Unit] section, then rerun."
-        }
-        if ($configured -ne $SessionUnit) {
-            throw "default.target uses Session=$configured, not $SessionUnit. Edit default.target or choose that SessionUnit."
-        }
-        Write-Host "Units:     default.target already uses Session=$SessionUnit"
-    } else {
-        $targetLines = @(
-            '# Native-phase boot target. Services enabled with WantedBy=default.target start here.',
-            '[Unit]',
-            'Description=Native boot target',
-            ('Session=' + $SessionUnit)
-        )
-        $targetText = ($targetLines -join "`r`n") + "`r`n"
-        [IO.File]::WriteAllText($targetPath, $targetText, [Text.Encoding]::ASCII)
-        Write-Host "Units:     wrote $targetPath"
-    }
-} elseif ($RegisterBoot) {
-    if (-not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {
-        throw 'No default.target is installed. Pass -SessionExec with the Native session command, or create units\default.target with Session=.'
-    }
-    $SessionUnit = Get-TargetSession -Path $targetPath
-    if (-not $SessionUnit) {
-        throw 'default.target has no Session=. Add Session= to its [Unit] section or pass -SessionExec.'
-    }
-    Assert-SessionService -Path (Join-Path $unitDir $SessionUnit) -Name $SessionUnit
+} else {
+    Write-Host "Units:     no default.target is installed; the resident supervisor will start idle."
+}
+if (Test-Path -LiteralPath (Join-Path $unitDir 'native-shell.service') -PathType Leaf) {
+    Write-Warning 'units\native-shell.service is the obsolete NativeShell session unit; remove it if unused.'
 }
 
 Write-Host "Installed: $installDir\ntvsd.exe"
@@ -174,11 +68,11 @@ Write-Host "Units:     $unitDir"
 
 if ($RegisterBoot) {
     $current = @((Get-ItemProperty -Path $smKey -Name BootExecute).BootExecute | Where-Object { $_ -ne '' })
-    if (-not (Test-Path -LiteralPath $backup) -and -not ($current -match $sessionPattern)) {
+    if (-not (Test-Path -LiteralPath $backup) -and -not ($current -match $hookPattern)) {
         Set-Content -LiteralPath $backup -Value $current -Encoding ASCII
         Write-Host "BootExecute: saved previous entries to $backup"
     }
-    $previousWithoutNtvsd = @($current | Where-Object { $_ -notmatch $sessionPattern })
+    $previousWithoutNtvsd = @($current | Where-Object { $_ -notmatch $hookPattern })
     $auto = @($previousWithoutNtvsd | Where-Object { $_ -match '^(?i)autocheck(?:\s|$)' })
     if ($auto.Count -eq 0) { $auto = @('autocheck autochk *') }
     $new = @($auto + $hook)
@@ -186,20 +80,19 @@ if ($RegisterBoot) {
         Write-Host 'BootExecute: init hook already active.'
     } else {
         Set-ItemProperty -Path $smKey -Name BootExecute -Value ([string[]]$new) -Type MultiString
-        Write-Host 'BootExecute: installed the blocking init hook.'
+        Write-Host 'BootExecute: installed the init entry.'
         $dropped = @($previousWithoutNtvsd | Where-Object { $_ -notmatch '^(?i)autocheck(?:\s|$)' })
         if ($dropped.Count -gt 0) {
-            Write-Host 'BootExecute: removed entries now owned by the Native session (saved in the backup):'
+            Write-Host 'BootExecute: removed entries now managed as Native services (saved in the backup):'
             foreach ($entry in $dropped) { Write-Host "  $entry" }
         }
     }
     Write-Host "BootExecute is now: $((@((Get-ItemProperty -Path $smKey -Name BootExecute).BootExecute)) -join ' | ')"
-    Write-Host "Native session: $SessionUnit (started by ntvsd init after default.target)"
+    Write-Host 'ntvsd.exe init forks the resident supervisor and returns; Win32 startup is not blocked.'
 } else {
-    Write-Host 'BootExecute was not changed. Pass -RegisterBoot to make ntvsd the Native-phase init.'
+    Write-Host 'BootExecute was not changed. Pass -RegisterBoot to install the Native boot entry.'
 }
 
 Write-Host ''
-Write-Host "Add .service/.target files to $installDir\units, then from the Native session run:"
+Write-Host "Add .service/.target files to $installDir\units (for example a default.target), then use a Native client or the command pipe to control the resident supervisor."
 Write-Host "  C:\Windows\ntvsd\ntvsd.exe list-units"
-Write-Host "  C:\Windows\ntvsd\ntvsd.exe start your.target"

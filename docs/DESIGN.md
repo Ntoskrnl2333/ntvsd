@@ -2,52 +2,63 @@
 
 ## 1. 目标与边界
 
-ntvsd 是 Windows **Native 阶段**的 init 与服务管理器：PE `Subsystem=Native (1)`，由 `smss.exe` 的阻塞式 `BootExecute` 启动，只导入 `ntdll.dll`。它只启动 Native 程序，以 systemd 的 unit 思路提供 **service** 与 **target** 两种概念，并额外提供由一个会话服务界定的 Native 交互阶段。
+ntvsd 是 Windows **Native 模式**下的服务管理器。它是 PE `Subsystem=Native (1)` 的程序，由 `smss.exe` 的阻塞式 `BootExecute` 启动，只导入 `ntdll.dll`，用接近 systemd 的 unit 模型管理 Native 程序。
 
-- 它不是 Windows 的 PID 1 init：不启动 Win32 子系统、不管理 Win32 服务或用户登录会话。
-- 它在 Native 阶段存在；当会话结束或收到 `exit` 时，它停止全部 Native unit 并返回 `smss.exe`，之后 Win32 才启动。init 不会在 Win32 阶段继续驻留。
-- 它不提供 timer、统一日志、socket activation、cgroup、用户切换、环境变量注入等特性。
+启动入口 `ntvsd.exe init` 只做一件事：创建自身的 `--resident` 副本，然后立即返回。这个副本成为常驻 supervisor，启动并监督服务，持续运行到显式退出或被终止。因此 `BootExecute` 的阻塞只会持续到启动副本成功，不会延伸到服务启动、服务运行或交互会话结束。
 
-为了保持范围小而明确，只建模两种 unit：
+- 它不是 Windows 的 PID 1：不启动 Win32 子系统，不管理 Win32 服务或用户登录会话。
+- Win32 启动与 Native 服务监督并行；supervisor 在 Win32 阶段继续存在。
+- 没有 NativeShell 集成、`Session=`、交互会话或“Native 阶段结束”状态。`init` 不读取 unit，也不管理服务。
+- 不提供 timer、socket activation、cgroup、用户切换、环境变量注入、服务输出捕获等特性。
 
-- **service**：一个由 init 创建并监督的 Native 主进程（simple），或一次等待完成的 Native 任务（oneshot）。
+只建模两种 unit：
+
+- **service**：由 supervisor 创建并监督的 Native 主进程（`simple`），或一次等待完成的 Native 任务（`oneshot`）。
 - **target**：由依赖闭包构成的分组/同步点，没有自己的进程。
 
-`default.target` 上的 `Session=` 指定一个 `Type=simple` 的 service 作为交互会话；该服务的生命周期决定 Native 阶段何时结束。
+`default.target` 是默认启动目标。常驻 supervisor 启动时若找到它，就启动它及其落盘/启用的依赖一次。它不决定 supervisor 的生命周期。
 
 ## 2. 总体结构
 
 ```text
 smss.exe
   │
-  ├─ BootExecute: C:\Windows\ntvsd\ntvsd.exe init   （阻塞）
-  │        │
-  │        ├─ 加载 C:\Windows\ntvsd\units\*.service/*.target
-  │        ├─ 启动 default.target 的依赖闭包
-  │        ├─ 启动 default.target 的 Session= 会话服务
-  │        ├─ 单线程事件循环：管道 I/O + 进程句柄轮询 + 命名管道服务端
-  │        └─ 会话结束 / exit → 停止全部 unit → 返回
-  │
-  ├─ NativeShell 在会话服务中运行（作为 init 的子进程）
-  │
-  └─ init 返回后：smss.exe 继续正常启动 Win32 子系统
+  ├─ BootExecute: ntvsd.exe init             （引导器，阻塞在 smss.exe 中）
+  │     │
+  │     ├─ 创建 C:\Windows\ntvsd\logs\
+  │     ├─ RtlCreateUserProcess: ntvsd.exe --resident
+  │     ├─ 关闭子进程句柄，记录 PID
+  │     └─ 返回 0 ───────────────────────────┐
+  │                                          │
+  │   ntvsd.exe --resident（独立子进程）      │
+  │     ├─ 获取 run\ntvsd.lock 单实例锁        │
+  │     ├─ 加载 units\*.service / *.target     │
+  │     ├─ 若有 default.target，启动其依赖闭包  │
+  │     ├─ 监督进程、按 Restart= 重启           │
+  │     ├─ 命名管道 CLI                        │
+  │     └─ 追加写 logs\ntvsd.log               │
+  │                                          │
+  └─ smss.exe 继续启动 Win32 子系统  ←─────────┘
+       与常驻 supervisor 并行运行
 ```
 
-init 本身不再启动后台 daemon。`ntvsd.exe` 的另一个角色是 CLI：它只连接正在运行的 init，不会按需拉起 init，也不存在 `--daemon` 模式。
+这里的“自 fork”指用 `RtlCreateUserProcess` 再创建一个自身可执行文件映像；它不是 POSIX `fork`，不继承父进程的内存状态。两个进程各自执行 `main`，由命令行参数区分 `init` 与 `--resident`。Windows 不会因为父进程退出而终止子进程；引导器也不会等待子进程结束。
+
+`ntvsd.exe` 没有 `--daemon` 模式。除 `init` 和内部 `--resident` 外的调用都是 CLI 客户端：只连接已有 supervisor，不会按需创建后台进程。
 
 源码分层：
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/main.c` | 命令行客户端、帮助、版本、`init` 入口 |
-| `src/daemon.c` | init 生命周期、单实例锁、命名管道服务端、命令分发、事件循环与交接 |
-| `src/manager.c` | 启动/停止/重启事务、拓扑排序、进程监督、自动重启、会话解析与状态格式化 |
+| `src/main.c` | 命令行客户端、帮助、版本、`init` 引导器 |
+| `src/daemon.c` | 常驻 supervisor 的启动、单实例锁、命名管道服务端、命令分发、事件循环 |
+| `src/manager.c` | 启动/停止/重启事务、拓扑排序、进程监督、自动重启、状态格式化 |
 | `src/unit_store.c` | 扫描 unit 目录、解析、启用标记、重载、runtime-only 保留、enable/disable |
 | `src/unit_parse.c` | 纯 C、可宿主测试的 `key=value` 解析器与时间解析 |
-| `src/ntio.c` | NT 文件/目录 I/O、PE 校验、进程创建/等待/终止、管道客户端、输出 |
+| `src/ntio.c` | NT 文件/目录 I/O、PE 校验、进程创建/等待/终止、管道客户端、输出、调试日志 |
 | `include/ntapi.h` | 为避免依赖完整 NDK/phnt 而手写的最小 NT API 声明与结构定义 |
 | `include/ntvsd_unit.h` | 不依赖 Windows 头的 unit 配置模型 |
-| `include/ntvsd.h` | 运行时结构、常量、跨模块接口 |
+| `include/ntvsd.h` | 运行时结构、常量、跨模块接口与日志声明 |
 
 ## 3. 构建与产物约束
 
@@ -59,7 +70,7 @@ init 本身不再启动后台 daemon。`ntvsd.exe` 的另一个角色是 CLI：�
 
 ## 4. Unit 加载与重载
 
-`ntvsd_units_reload()` 在每次处理远程命令前调用：
+`ntvsd_units_reload()` 在 supervisor 启动时和每次处理远程命令前调用：
 
 1. 把当前 unit 表和运行时字段保存到静态备份。
 2. 清空内存表，枚举 `C:\Windows\ntvsd\units`：
@@ -74,7 +85,7 @@ init 本身不再启动后台 daemon。`ntvsd.exe` 的另一个角色是 CLI：�
 
 文件枚举使用 `NtQueryDirectoryFile` 搭配事件完成。**早期启动阶段 NLS/ANSI 转换不可靠**，因此目录项文件名由 UTF-16 手动转 ASCII；非 ASCII 文件名被跳过。这一实现选择也解释了限制中的 ASCII 约定。
 
-`Session=` 在解析阶段校验：只允许 target，值必须是合法的 `.service` 名；service 等非 target 写 `Session=` 会产生加载错误。
+`Session=` 已不属于 unit 模型，不再存在于解析器中。旧文件中的该键按未知键忽略；安装器只给出警告，不自动修改旧 unit 文件。
 
 ## 5. 启动事务
 
@@ -117,17 +128,26 @@ Kahn 拓扑排序选择下标最小的零入度节点（unit 表已按名称排�
    - 失败：`failed`、错误说明。
 6. 任意 job 失败都会使整条命令最终返回 1；此前已启动的 unit 不回滚。弱依赖失败不会阻止 `Wants=` 的所有者变为 active。
 
-### 5.5 Init 的启动序列
+### 5.5 引导器与 supervisor 的启动序列
 
-`ntvsd.exe init` 的启动事务分成三段，按以下顺序执行并打印到启动画面：
+`ntvsd.exe init`（引导器）：
 
-1. 启动 `default.target`，等待整个事务完成；即使某些 job 失败，仍会记录警告并继续。
-2. 打印 `Starting Native session <name>.`。
-3. 启动会话服务及其自己的 `Requires=` / `Wants=` 闭包。
+1. 创建 `C:\Windows\ntvsd\logs\`；
+2. 校验并调用 `RtlCreateUserProcess` 创建 `"C:\Windows\ntvsd\ntvsd.exe" --resident`；
+3. 创建成功时关闭子进程句柄，记录 PID 并返回 0；创建失败时打印/记录原因并同样返回 0。
 
-会话服务不能直接列在 `default.target` 的 `Wants=` / `Requires=` 中（含 `WantedBy=default.target` 标记）；否则 init 在启动前报配置错误并返回 `smss.exe`。这样可以保证会话只在 `default.target` 完成后出现。输出也在会话进程创建前写完，避免 init 的启动消息与 NativeShell 横幅交错。
+它不读取 unit、不获取实例锁、不等待子进程就绪，也不等待 `default.target` 或其任何服务。`smss.exe` 只看到这个短命进程结束，随后继续启动 Win32。
 
-会话服务启动失败时，init 置位 `session_started`、打印 warning，并在随后的 tick 中识别为会话已结束；它停止所有 unit 后返回 `smss.exe`。
+`ntvsd.exe --resident`（常驻 supervisor）：
+
+1. 初始化 supervisor 表，创建 `run`、`units`、`logs` 目录并记录启动事件；
+2. 独占获取 `run\ntvsd.lock`；锁冲突或无法创建时打印/记录并退出；
+3. 初次加载 unit；失败时打印/记录并释放锁退出，尚未启动任何服务；
+4. 若存在 `default.target`，启动一次它的整个依赖闭包，记录返回码；部分 job 失败时打印警告，supervisor 继续运行；
+5. 若不存在 `default.target`，打印空闲启动消息并继续运行；
+6. 运行一次 tick，记录命令循环就绪，进入监听管道和处理命令的循环。
+
+supervisor 既不等待 Win32，也不被 Win32 等待。`default.target` 的启动由子进程在后台独立完成；父引导器退出时，服务可能还没有启动完成，因此不能用“Win32 已启动”推断服务状态。
 
 ## 6. 停止事务
 
@@ -148,7 +168,7 @@ Kahn 拓扑排序选择下标最小的零入度节点（unit 表已按名称排�
 6. target：直接清理为 inactive 并打印；service：执行下一节的停止流程。
 7. 停止不自动启动、不自动重试。
 
-`exit` 和 init 的自动交接会请求所有仍活动/失败/待重启的 unit，使用同样的全量停止流程。
+停止 `default.target` 只停止该 target 及其专属闭包，不会停止 supervisor；所有服务空闲也不会触发退出。显式 `exit` 和管道监听失败后的清理才使用全量停止事务。
 
 ## 7. 服务停止与监督
 
@@ -164,19 +184,18 @@ Kahn 拓扑排序选择下标最小的零入度节点（unit 表已按名称排�
 
 ### 轮询与自动重启
 
-init 是单线程的。当没有命令正在处理时，它用 `NtWaitForSingleObject` 在管道事件上等待约 100 ms；超时即调用 `ntvsd_supervisor_tick()`，并在每次请求处理后再次调用。
+supervisor 是单线程的。没有请求处理时，它在管道事件上用 `NtWaitForSingleObject` 等待约 100 ms；超时、请求处理后以及启动目标后都会调用 `ntvsd_supervisor_tick()`。
 
-tick 做三件事：
+tick 做两件事：
 
 1. 对状态为 active 且持有句柄的 simple 服务用零超时 `NtWaitForSingleObject` 检查进程是否退出，读取退出码并关闭句柄。
    - 退出码 0：`always` → 计划重启；否则 `inactive`。
    - 非零：`failed`；`on-failure` / `always` → 计划重启。
 2. 对到期且未取消的待重启 simple 服务再次执行启动。exec 再次失败时仍保持 `activating (auto-restart)` 并按 `RestartSec=` 重试。
-3. 如果 init 的会话已启动，且当前不处于 active、运行中或待重启状态，设置 `session_ended` 标志。该标志会让正在等待客户端连接的管道读取立即返回，从而执行交接。
 
-当 `shutdown_requested` 被 `ntvsd_cmd_exit()` 置位后，tick 不再处理退出或重启，避免停止过程中把服务重新拉起。
+当 `shutdown_requested` 被退出请求置位后，tick 不再处理退出或重启，避免停止过程中把服务重新拉起。tick 不再检查任何会话状态，也不会因所有服务 inactive 而请求 supervisor 退出。
 
-限制：如果 init 正在执行一个长时间的同步命令（例如等待一个很慢的 oneshot，或等待一个超时的 `ExecStop=`），其他服务的退出检测/自动重启会被推迟到该命令结束。单线程模型没有额外监督线程。
+限制：如果 supervisor 正在执行一个长时间的同步命令（例如等待一个很慢的 oneshot，或等待一个超时的 `ExecStop=`），其他服务的退出检测/自动重启及 CLI 响应会被推迟到该命令结束。单线程模型没有额外监督线程；这不阻塞已经开始的 Win32 启动，因为引导器父进程早已返回。
 
 ## 8. 进程创建与验证
 
@@ -190,49 +209,48 @@ tick 做三件事：
    - 不是 DLL（Characteristics 不包含 `IMAGE_FILE_DLL`）。
 3. 把路径、命令行、DLL 目录（`C:\Windows\System32`）、工作目录转换为 Unicode；使用空环境块，调用 `RtlCreateProcessParameters`。
 4. `RtlDosPathNameToNtPathName_U` 生成 NT 映像路径，`RtlCreateUserProcess` 创建挂起进程。
-5. 再次检查返回的 `SECTION_IMAGE_INFORMATION.SubSystemType == 1`；`NtResumeThread` 启动线程，关闭线程句柄，保留进程句柄与 PID。
+5. 再次检查返回的 `SECTION_IMAGE_INFORMATION.SubSystemType == 1`；`NtResumeThread` 启动线程，关闭线程句柄；服务启动保留进程句柄与 PID，引导器则关闭句柄后返回。
 6. 释放 Unicode 字符串与进程参数。
 
-它没有 `CreateProcess` 的 Win32 句柄继承/控制台/stdio 语义；服务的 I/O 只能靠 Native API 自己完成。会话进程（NativeShell）自行打开控制台输入输出，因此能作为普通 unit 运行。
+它没有 `CreateProcess` 的 Win32 句柄继承/控制台/stdio 语义；服务的 I/O 只能靠 Native API 自己完成。服务应写入自己的文件或使用 `NtDisplayString`，不能依赖标准输出被 ntvsd 收集。
 
-## 9. Init 生命周期与 IPC
+## 9. 常驻 supervisor 与 IPC
 
 ### 进程
 
-- 入口是 `ntvsd.exe init`，只由 `BootExecute` 调用。没有 `--daemon` 后台模式，客户端不会启动 init。
-- init 初始化静态 supervisor 表，创建 `run`/`units` 目录。
-- 独占打开 `C:\Windows\ntvsd\run\ntvsd.lock`，共享模式为 0；如果已被占用则打印并返回。
-- 初次加载 unit 失败、`default.target` 缺失、`Session=` 配置错误等都会打印原因（`NtDisplayString`）并返回 0，让 `smss.exe` 继续启动 Win32。init 不会因为配置错误挂在启动阶段。
-- 启动之后的 fatal 错误（例如无法创建管道监听）会先尝试停止所有 unit 再返回；同样不会无限挂住启动。
-- init 自身不写日志文件；服务输出不被捕获。
-
-### 会话解析与生命周期
-
-- `ntvsd_init_resolve_session()` 找到 `default.target`，读取其 `Session=`，确认对应 unit 已安装、为 `Type=simple` 且有 `ExecStart=`，并且没有直接列为 `default.target` 的 `Wants=` / `Requires=`。
-- 启动 target 后再启动会话。`session_started` 置位后，tick 会在会话不再 active-like 时设置 `session_ended`。
-- `session_ended` 或显式 `EXIT` 请求会使事件循环退出。正常退出路径在返回前调用 `ntvsd_cmd_exit()` 停止全部 unit。
-- init 成功停止/启动结束时返回 0；`smss.exe` 只等待该进程结束，然后继续启动 Win32。
+- `init` 是 `BootExecute` 的唯一入口；`--resident` 是内部模式，由 `init` 创建。没有 `--daemon` 模式，CLI 不会创建 supervisor。
+- supervisor 初始化静态表，创建 `run`、`units`、`logs` 目录并写日志。
+- 独占打开 `C:\Windows\ntvsd\run\ntvsd.lock`，共享模式为 0；已被占用则打印并记录后退出。
+- 初次加载 unit 失败、锁无法创建等初始化错误会让该常驻副本退出；它不会影响已经返回的引导器，Win32 仍会启动。原因写入启动画面和日志。
+- 成功启动后，它不因 `default.target` 缺失、target 停止、服务失败或全部 inactive 而退出。
+- 运行时致命错误（例如无法创建管道监听）会先调用 `ntvsd_cmd_exit()` 尽力停止所有 unit，再退出。
+- 只有 CLI 的 `exit`、管道监听等致命错误、实例锁/初始加载失败、外部终止或系统关闭会使它结束。
+- 它不捕获服务输出；自己的持久化调试日志只有 `logs\ntvsd.log`。
 
 ### 管道
 
 - 用 `NtCreateNamedPipeFile` 创建 `\Device\NamedPipe\ntvsd` 的服务端；若返回失败，再尝试 `\??\pipe\ntvsd`（兼容不同路径解析环境）。
 - 管道是字节流，最大 4 个实例，输入/输出配额 4 KiB / 64 KiB，默认超时 50 秒（相对负值）。
 - 服务端用重叠 `NtReadFile` + 通知事件等待客户端。重要细节：无客户端时异步读不挂起而是返回 `STATUS_PIPE_LISTENING (0xC00000B3)`；服务端保持同一个管道句柄，短暂轮询并 tick，不重建实例。
-- 会话结束标志在监听循环和等待事件时都会检查；一旦置位，读取立即返回，init 不等待下一次客户端连接。
 - 帧为 4 字节小端长度 + 正文。请求长度上限 `NTVSD_REQUEST_MAX=2048`；响应最多约 64 KiB。
 - 单线程一次处理一个请求；处理完成后关闭该实例并创建下一个监听实例。客户端在打开失败时重试。
 - 出错/客户端断开后关闭实例并重建监听；不会因为单个坏请求退出。
+- 没有会话结束标志，也没有监听循环的自动交接检查；监听持续到 `exit` 或致命错误。
 
 ### 客户端
 
-- 只在 Native 阶段连接现成 init：`NtOpenFile(\Device\NamedPipe\ntvsd, GENERIC_READ|GENERIC_WRITE|SYNCHRONIZE, FILE_SYNCHRONOUS_IO_NONALERT)`，失败则每 100 ms 重试，总共约 3 秒。
-- 不会创建 init 进程；失败时打印 `ntvsd: init is not running.` 并返回 3。
+- 只连接现成 supervisor：`NtOpenFile(\Device\NamedPipe\ntvsd, GENERIC_READ|GENERIC_WRITE|SYNCHRONIZE, FILE_SYNCHRONOUS_IO_NONALERT)`，失败则每 100 ms 重试，总共约 3 秒。
+- 不会创建 supervisor；失败时打印 `ntvsd: supervisor is not running.` 并返回 3。
 - 同步发送、同步接收；解析响应首行退出码并返回之。
 - `--output FILE` 额外写入响应正文。
 
+管道由 SYSTEM 上下文中的 supervisor 以系统默认安全描述符创建，没有自定义 DACL。在本次 Windows 10 VM 上，Win32 管理员 PowerShell 可以看到管道名，但连接得到“访问被拒绝”。目前没有受支持的 Win32 CLI 客户端；需要在 Win32 阶段管理 supervisor 时，只能使用自备的 Native 客户端或强制结束进程。这属于当前安全边界，不是安装器或 unit 的配置问题。
+
 ## 10. 启动阶段集成
 
-`smss.exe` 按顺序阻塞执行 `BootExecute` 的每个条目。init 必须自己承载整个 Native 阶段，因此不会像 0.1.0 的 `boot` 客户端那样启动后立即返回。安装器的 `-RegisterBoot` 会：
+`smss.exe` 按顺序阻塞执行 `BootExecute` 的每个条目。`ntvsd.exe init` 会阻塞到它自己创建常驻副本成功，但不会阻塞到 Native 服务或 `default.target` 完成。
+
+安装器的 `-RegisterBoot`：
 
 ```text
 BootExecute (REG_MULTI_SZ):
@@ -241,69 +259,83 @@ BootExecute (REG_MULTI_SZ):
 ```
 
 - 备份原 `BootExecute` 到 `C:\Windows\ntvsd\boot-execute.original.txt`；
-- 替换为现有 `autocheck` 条目加 `ntvsd.exe init`；
-- 移除其他非 autocheck 条目（例如 `native Hello World!`），它们应由 Native init 作为 unit 或会话启动；
-- `-SessionExec` 可生成 `native-shell.service` 与带 `Session=native-shell.service` 的 `default.target`；
-- 现有 `default.target` 必须已有有效的 `Session=`，否则安装器拒绝修改 `BootExecute`。
+- 保留 `autocheck`，写入 `ntvsd.exe init`；
+- 移除其他非 autocheck 条目（例如 NativeShell 的 `native Hello World!`）；脚本会打印被移除的条目；
+- 不再有 `-SessionExec`，不生成 `native-shell.service` 或带 `Session=` 的 `default.target`；
+- 不自动删除 `C:\Windows\System32\native.exe`；需要彻底卸载 NativeShell 时另行删除。安装器会对遗留的 `default.target` 中的 `Session=` 与 `native-shell.service` 发出警告；
+- 安装器发现 `ntvsd` 正在运行时会拒绝继续，因为覆盖可执行文件需要先停止常驻子进程。
 
 流程：
 
 1. `smss.exe` 运行 `ntvsd.exe init`。
-2. init 创建锁、加载 unit、解析会话。
-3. init 启动 `default.target` 闭包，再启动会话服务。此时 NativeShell 出现，可以调用 CLI。
-4. 用户退出 NativeShell，或执行 `ntvsd.exe exit`。
-5. init 检测到会话结束/收到 EXIT，停止全部 unit，释放锁并返回。
-6. `smss.exe` 继续启动 Win32 子系统。init 已经不存在，`ntvsd` 不会作为 Win32 服务驻留。
+2. 引导器创建日志目录并创建 `ntvsd.exe --resident` 子进程；拿到 PID 后关闭句柄并返回。
+3. `smss.exe` 继续启动 Win32 子系统；`init` 已不存在。
+4. 与此同时，常驻子进程获取锁、加载 unit、启动 `default.target`（若存在），并进入命令循环。它不等待 NativeShell，NativeShell 也不再是启动流程的一部分。
+5. supervisor 在 Win32 阶段继续监督 Native 服务、写日志、服务命令管道。显式 `exit` 会先停止全部 unit 再退出；强制结束则跳过停止事务。
+6. 常驻进程不会因 Win32 启动而退出，也不由 `smss.exe` 等待。
 
-如果 `default.target` 缺失、`Session=` 无效，init 报告错误后立即返回；`smss.exe` 继续启动 Win32，不执行 `default.target`。如果 target 启动有失败，init 仍会尝试启动会话，方便在 NativeShell 中排查；会话失败时会停止所有 unit 后返回。
+若引导器创建子进程失败，`init` 仍返回 0，Win32 继续启动；错误写入启动画面和日志。若子进程随后因锁冲突或初始 unit 加载失败退出，也只会留下日志/启动画面记录，Win32 不受影响。若 `default.target` 缺失，子进程保持空闲；若某个服务启动失败，该服务标为失败，supervisor 和其他服务继续。
 
 ## 11. 与 systemd 的有意差异
 
 | 项目 | systemd | ntvsd |
 | --- | --- | --- |
 | 单元类型 | 多种 | 仅 service、target |
-| 日志 | journal | 无，CLI 响应打印到启动画面；可选 `--output` 写入调用者文件 |
+| 日志 | journal | 只有 `logs\ntvsd.log` 调试文本；不抓服务输出、无轮转 |
 | 依赖 vs 排序 | 正交 | `Requires=` / `Wants=` 默认带“依赖先启动”的边，`Before=` / `After=` 补充 |
 | 并发 | 并行 job | 单线程串行 |
 | 启动事务失败 | 可能部分启动 | 同样不回滚；缺失必需依赖是启动前错误；弱依赖失败仍使命令返回 1 |
 | 停止传播 | 复杂 | 硬 `Requires=` 传播 + target 闭包软停止/共享保留 |
 | restart | 依赖关系中的 job 图 | service 只重启本身；target 重停闭包 |
 | enable | 符号链接 | 空标记文件 |
-| 常驻进程 | PID 1（或 user manager） | 阻塞式 `BootExecute` 进程，不是 PID 1；只活到 Native 阶段结束 |
-| 交互会话 | 由 getty/display manager 等管理 | `default.target` 的 `Session=` service，退出即结束 Native 阶段 |
-| Win32 | 无 | 不管理；init 返回后由 `smss.exe` 启动 Win32 |
-| 客户端拉起 | systemd 已常驻 | 客户端只连接已有 init，不会按需拉起 |
+| 常驻进程 | PID 1（或 user manager） | `BootExecute` 引导器 fork 出的子进程；不是 PID 1，跨越 Win32 阶段 |
+| 交互会话 | 由 getty/display manager 等管理 | 没有；不提供 NativeShell，CLI 需要外部 Native 客户端 |
+| Win32 | 无 | 不管理；引导器返回后由 `smss.exe` 启动，与 supervisor 并行 |
+| 客户端拉起 | systemd 已常驻 | 客户端只连接已有 supervisor，不会按需拉起 |
 | 配置重载 | 显式 daemon-reload | 每条远程命令前自动重新扫描 |
-| 退出 | PID 1 不退出 | 会话结束或 `exit` 后停止全部 unit 并返回 `smss.exe` |
+| 退出 | PID 1 不退出 | `exit` 停止全部 unit 并结束 supervisor；target 停止或空闲不退出 |
 
 ## 12. 安全与可靠性边界
 
 - Native 程序在早期启动/受信任管理环境运行；本项目假设管理员控制 unit 目录和可执行文件。CLI 不做权限校验或用户分离。
-- 服务与会话以 init 的令牌/完整性运行（通常 BootExecute 的 SYSTEM）。没有 `User=`、`Group=`。
+- 服务以 supervisor 的令牌/完整性运行（通常为 BootExecute 的 SYSTEM）。没有 `User=`、`Group=`。
 - 服务不限制可写路径；可执行路径只要求绝对盘符路径并通过 Native PE 校验，不限制安装目录。
-- 命名管道使用系统默认安全描述符；不同系统配置下可能允许本地其他用户连接。没有专用 DACL。它面向本机受信任的启动环境，不应暴露为跨机器服务。
+- 命名管道使用系统默认安全描述符，没有专用 DACL。本次测试中高完整性 Win32 客户端被拒绝；不同系统配置下的访问结果应以实际 DACL 为准，不应把管道暴露为跨机器服务。
 - 没有服务级资源限制、cgroup、作业对象、CPU/内存/IO 配额；服务派生的子进程不被跟踪，也没有孤儿收养/回收。
-- 没有服务日志隔离；服务可以访问与 init 相同的文件/注册表。
-- 没有跨 init 重启的状态持久化；强杀 init 会留下服务进程，且不会在 Win32 阶段接管。
-- 没有接入 Windows 关机/重启通知。Windows 关机时 Native 服务的停止不经过 init 的 `ExecStop=` 流程；NativeShell 自身的 `reboot` 等命令也可能绕开 init。需要优雅交接时使用 `exit` 或结束会话。
+- 服务可以访问与 supervisor 相同的文件/注册表，其自身输出不由 ntvsd 捕获或隔离。
+- 没有跨 supervisor 重启的状态持久化；强杀 supervisor 会留下服务进程，新实例不会接管它们。
+- 没有接入 Windows 关机/重启通知。系统关闭时不会保证走 `ExecStop=`；要优雅停止应显式执行 `exit`。
 - 单实例锁使用文件共享冲突；它依赖 NTFS 共享模式语义。
-- 配置错误（target/Session 缺失等）会让 init 直接返回以继续 Win32 启动；这避免了死锁启动，但也意味着相关 Native 服务不会启动，需查看启动画面消息。
-- 会话长期不结束（尤其 `Restart=always` 不断重启会话）会让 init 按设计持续阻塞 `BootExecute`，Win32 不会启动。
-- `BootExecute` 钩子若指向损坏的二进制，或 unit 配置让会话永不结束，可能让系统停在 `smss.exe`/Native 阶段；请保留可恢复手段（VM 快照/恢复介质）并先在测试 VM 验证。
+- 引导器不等待子进程就绪或目标启动；服务启动失败只体现在 supervisor 日志/启动画面和后续 `status` 中。`default.target` 缺失、失败或被停止不会终止 supervisor。
+- supervisor 的初始化错误（锁、初始 unit 目录加载）会让子进程退出，但不会挡住已返回的引导器；Win32 仍会继续启动。配置问题需要从日志或 `status` 诊断。
+- `BootExecute` 钩子若指向损坏的二进制，仍可能在 `smss.exe` 阶段导致启动问题；这与服务的生命周期无关。修改前保留 VM 快照或恢复介质，并先在测试 VM 验证。
+- 长时间运行的 Native 服务不会阻止 Win32；但 supervisor 的单线程同步命令（慢 oneshot、慢 `ExecStop=`）可能推迟其他服务监督和 CLI。
+- 日志写入失败被忽略；日志没有大小上限、自动轮转或留存策略，长期运行需要外部清理。
 
-## 13. 当前明确的未实现项
+## 13. 调试日志
+
+日志文件固定为 `C:\Windows\ntvsd\logs\ntvsd.log`，安装器和两个入口都会创建 `logs` 目录。
+
+- 追加写入，不截断已有内容；`init` 与 `--resident` 都可能写同一个文件。
+- 每次调用记录一行，格式为本地时间戳 `YYYY-MM-DD HH:MM:SS.mmm`，空格后接消息，以 CRLF 结束。时间由 `NtQuerySystemTime` 获取，再经 `RtlSystemTimeToLocalTime` 和 `RtlTimeToTimeFields` 转换；不写 UTC 时间。
+- 消息缓冲为 2048 字节，整条记录缓冲为 2304 字节；过长内容会被截断。命令响应正文可能包含换行，因此记录中会出现没有独立时间戳的后续行。
+- 覆盖的事件：`init` 创建副本成功/失败与 PID；supervisor 启动、锁获取、初次加载的 unit 数量、`default.target` 的启动与返回码、无目标的空闲启动、命令循环就绪、退出；服务启动 PID、启动/加载失败、oneshot 退出状态、主进程退出码、停止、`ExecStop` 告警、重启调度、target 激活；管道命令、返回码和响应正文；若干错误路径。
+- 日志只记录 ntvsd 自身事件，不捕获服务 stdout/stderr，也不写 Windows 事件日志。
+- 日志是尽力而为的：创建目录、打开文件或写入失败不会阻止引导器返回，也不会阻止 supervisor 启动或退出；没有日志级别、日志过滤和自动轮转。
+
+## 14. 当前明确的未实现项
 
 - timer、socket、mount、path、slice、scope、device、swap 等 unit 类型；
-- 统一日志、服务 stdout/stderr 捕获、日志轮转；
+- 统一的 Windows 事件日志/服务日志、服务 stdout/stderr 捕获、日志级别、日志轮转与留存；
 - 环境变量（`Environment=` / `EnvironmentFile=`）、`PassEnvironment=`；
 - `ExecStartPre=` / `ExecStartPost=` / `ExecReload=` / `ExecStopPost=`；
 - 模板 unit（`foo@.service` 的实例化语义）、drop-in 覆盖目录；
 - `WantedBy=` 的多实例/符号链接语义，alias、default target 切换；
 - 服务控制组/作业对象、信号、用户切换、能力/完整性降级；
-- 子进程树跟踪、孤儿回收、init 崩溃后的接管；
+- 子进程树跟踪、孤儿回收、supervisor 崩溃后的接管；
 - Windows 关机/重启通知、对 Win32 子系统的任何管理；
 - `RestartSteps=`、启动速率限制、失败计数持久化；
 - 动态并行 job、跨 supervisor 恢复/接管、无锁热升级；
-- 远程/非本机 IPC 和 ACL 配置。
+- 远程/非本机 IPC 和可配置 ACL、内置 Win32 管理客户端、NativeShell 会话宿主。
 
 这些限制在 [README](../README.md#已知限制) 与 [TESTING](TESTING.md) 中有面向使用者的说明。

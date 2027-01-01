@@ -20,6 +20,8 @@
 #define NTVSD_INSTALL_DIR "C:\\Windows\\ntvsd"
 #define NTVSD_UNIT_DIR "C:\\Windows\\ntvsd\\units"
 #define NTVSD_RUN_DIR "C:\\Windows\\ntvsd\\run"
+#define NTVSD_LOG_DIR "C:\\Windows\\ntvsd\\logs"
+#define NTVSD_LOG_FILE "C:\\Windows\\ntvsd\\logs\\ntvsd.log"
 #define NTVSD_LOCK_FILE "C:\\Windows\\ntvsd\\run\\ntvsd.lock"
 #define NTVSD_EXE_PATH "C:\\Windows\\ntvsd\\ntvsd.exe"
 #define NTVSD_PIPE_PATH L"\\Device\\NamedPipe\\ntvsd"
@@ -57,12 +59,8 @@ typedef struct {
 typedef struct {
     NtvsdUnit units[NTVSD_MAX_UNITS];
     unsigned unit_count;
-    /* Native-phase init state. Only ntvsd run as init uses these fields. */
-    int init_mode;
-    int session_started;
+    /* Set by ntvsd_cmd_exit() so tick does not restart units while stopping. */
     int shutdown_requested;
-    int session_ended;
-    char session_unit[NTVSD_UNIT_NAME_MAX];
 } NtvsdSupervisor;
 
 typedef struct {
@@ -81,6 +79,7 @@ void ntvsd_out_append(NtvsdOutput *out, const char *text);
 unsigned long long ntvsd_now_ms(void);
 void ntvsd_sleep_ms(unsigned ms);
 void ntvsd_print_ansi(const char *text);
+void ntvsd_log(const char *fmt, ...);
 int ntvsd_read_file(const char *path, char *buf, size_t cap, size_t *len_out);
 int ntvsd_write_file(const char *path, const void *buf, size_t len);
 int ntvsd_file_exists(const char *path);
@@ -129,12 +128,9 @@ int ntvsd_cmd_is_active(NtvsdSupervisor *sup,
                         char args[][NTVSD_UNIT_NAME_MAX], unsigned argc,
                         NtvsdOutput *out);
 int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out);
-int ntvsd_init_resolve_session(NtvsdSupervisor *sup, char *err,
-                               size_t errcap);
-int ntvsd_init_session_ended(const NtvsdSupervisor *sup);
 void ntvsd_supervisor_tick(NtvsdSupervisor *sup);
 int ntvsd_supervisor_has_live_units(const NtvsdSupervisor *sup);
-int ntvsd_run_init(void);
+int ntvsd_run_resident(void);
 
 const char *ntvsd_state_name(NtvsdUnitState state);
 const char *ntvsd_kind_name(NtvsdUnitKind kind);

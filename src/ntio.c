@@ -157,6 +157,60 @@ static NTSTATUS open_file_nt(const char *path, ACCESS_MASK access,
     return status;
 }
 
+/* Append one timestamped line to the persistent debug log. Logging is
+   best-effort: boot and service supervision must continue when the log file
+   cannot be opened or written. */
+void ntvsd_log(const char *fmt, ...)
+{
+    char message[2048];
+    char line[2304];
+    char stamp[48];
+    va_list ap;
+    LARGE_INTEGER now;
+    LARGE_INTEGER local_now;
+    TIME_FIELDS fields;
+    HANDLE file = NULL;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS status;
+
+    if (!fmt)
+        return;
+    va_start(ap, fmt);
+    _vsnprintf(message, sizeof(message), fmt, ap);
+    va_end(ap);
+    message[sizeof(message) - 1] = '\0';
+
+    now.QuadPart = 0;
+    NtQuerySystemTime(&now);
+    RtlSystemTimeToLocalTime(&now, &local_now);
+    memset(&fields, 0, sizeof(fields));
+    RtlTimeToTimeFields(&local_now, &fields);
+    _snprintf(stamp, sizeof(stamp), "%04u-%02u-%02u %02u:%02u:%02u.%03u",
+              (unsigned)fields.Year, (unsigned)fields.Month,
+              (unsigned)fields.Day, (unsigned)fields.Hour,
+              (unsigned)fields.Minute, (unsigned)fields.Second,
+              (unsigned)fields.Milliseconds);
+    stamp[sizeof(stamp) - 1] = '\0';
+    _snprintf(line, sizeof(line), "%s %s\r\n", stamp, message);
+    line[sizeof(line) - 1] = '\0';
+
+    status = open_file_nt(NTVSD_LOG_FILE,
+                          FILE_APPEND_DATA | SYNCHRONIZE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          FILE_OPEN_IF,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+                          FILE_ATTRIBUTE_NORMAL, &file);
+    if (!NT_SUCCESS(status))
+        return;
+    iosb.Status = STATUS_PENDING;
+    iosb.Information = 0;
+    iosb.Pointer = NULL;
+    status = NtWriteFile(file, NULL, NULL, NULL, &iosb, line,
+                         (ULONG)strlen(line), NULL, NULL);
+    NtClose(file);
+    (void)status;
+}
+
 static NTSTATUS read_some(HANDLE file, unsigned char *buf, ULONG want,
                           ULONG *got)
 {
