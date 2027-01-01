@@ -75,12 +75,14 @@ if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.re
 
 Action 版本：
 
-- `actions/checkout@v4`
+- `actions/checkout@v7`
 - `actions/setup-python@v5`
-- `actions/cache@v4`
-- `actions/upload-artifact@v4`
-- `actions/download-artifact@v4`
+- `actions/cache@v6`
+- `actions/upload-artifact@v7`
+- `actions/download-artifact@v7`
 - `softprops/action-gh-release@v2`
+
+本仓库使用 Git SHA-256 对象格式。`actions/checkout@v4` 等旧版本不支持 SHA-256 仓库，因此检出、artifact 下载/上传改用支持 SHA-256 的 v7。`actions/cache` 当前没有 v7 发布，使用最新主版本 v6。
 
 ## 5. 本地验证
 

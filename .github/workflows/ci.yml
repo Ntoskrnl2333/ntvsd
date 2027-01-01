@@ -30,7 +30,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python for WDK download/unpack
         uses: actions/setup-python@v5
@@ -60,7 +60,7 @@ jobs:
 
       - name: Cache WDK 7.1.0 headers and libraries
         id: wdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: 'C:\WinDDK\7600.16385.1'
           key: wdk-7.1.0-windows-2022-v1
@@ -99,7 +99,7 @@ jobs:
           Get-Content -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')
 
       - name: Upload release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ntvsd-release-assets
           path: release-assets
@@ -118,7 +118,7 @@ jobs:
       VERSION: ${{ needs.build-test.outputs.version }}
     steps:
       - name: Download release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ntvsd-release-assets
           path: release-assets
