@@ -1,6 +1,78 @@
 # 测试记录
 
-本次记录覆盖“引导器创建常驻副本后立即退出”、Win32 并行、持久化日志，以及 VM 中卸载 NativeShell 的最终状态。证据文件位于 [docs/test-evidence/](test-evidence/)，原始时间戳来自 VM 时钟（2027-01-01，UTC+08:00）。
+本文保留 0.2.0 的“引导器创建常驻副本后立即退出”、Win32 并行、持久化日志和 NativeShell 卸载历史证据，并新增 0.3.0 的问题修复与 Win32 CLI 回归。证据文件位于 [docs/test-evidence/](test-evidence/)；0.3.0 记录的 VM 时间为 2027-01-02（UTC+08:00）。
+
+## 0. 0.3.0 回归（当前版本）
+
+### 0.1 离线检查
+
+| 检查 | 结果 |
+| --- | --- |
+| `pwsh scripts\test-host.ps1` | `118 checks, 0 failures` |
+| x64 `build\x64\ntvsd.exe` | `Subsystem=Native`、仅导入 `ntdll.dll`，62464 字节；SHA-256 `CD67F4B53764414EB281C35EE55EF13701B278739A276BE2A808C4305157F192` |
+| x86 `build\x86\ntvsd.exe` | `Subsystem=Native`、仅导入 `ntdll.dll`，52224 字节；SHA-256 `51243D9769F933617AEEB2FED21FF5E316BB5A4532F54D3C3345ECA5666CED97` |
+| x64 `build\x64\ntvsdctl.exe` | `Subsystem=Windows` 控制台，163840 字节；SHA-256 `B06B5730E0B8E956B9849B2F703BAEF9AC5A4791E1D194E4628624989BFA9383` |
+| x86 `build\x86\ntvsdctl.exe` | `Subsystem=Windows` 控制台，134656 字节；SHA-256 `EECB16924B595FEF94666FB278C484242B63A6B9F24CC0460AE39B4EA4830104` |
+| 版本来源 | 根目录 `VERSION` 为 `0.3.0`；构建生成 `build\generated\ntvsd_version.h` |
+| 打包 | `scripts\package.ps1 -SkipBuild` 生成 `ntvsd-0.3.0-x64.zip`、`ntvsd-0.3.0-x86.zip` 与 `SHA256SUMS.txt`；两个 zip 都包含匹配架构的 `ntvsd.exe` 与 `ntvsdctl.exe`，`SHA256SUMS.txt` 与实际文件一致 |
+
+宿主机还实际运行了 `build\x64\ntvsdctl.exe version`（输出 `ntvsdctl 0.3.0`，退出码 0）、`help`（退出码 0）、未知命令（退出码 2）和 `ping`（无 supervisor 时约 3.24 秒后输出 `supervisor is not running.`，退出码 3）。
+
+### 0.2 VM 安装与冷启动
+
+VM 使用 Windows 10 19045 x64、管理员 Win32 PowerShell；把新包 `ntvsd-0.3.0-x64.zip` 展开后执行 `install.ps1 -RegisterBoot`。见 [win32-cli-setup.txt](test-evidence/win32-cli-setup.txt)：
+
+```text
+INSTALLED_EXE_SHA256=CD67F4B53764414EB281C35EE55EF13701B278739A276BE2A808C4305157F192
+INSTALLED_CTL_SHA256=B06B5730E0B8E956B9849B2F703BAEF9AC5A4791E1D194E4628624989BFA9383
+BOOT_AFTER=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init
+VERSION_FILE=0.3.0
+```
+
+测试单元包含 `default.target`（Wants `probe-path.service`）、`probe-path.service`（simple，运行带 `--image-path-out` 的 `svc_stub.exe`）、`good.target`、`enable-test.service`（`WantedBy=good.target missing.target`）、`enable-ok.service`（`WantedBy=good.target`），以及一个手工放置的 `ghost.target.wants\enable-test.service` 残留标记。冷启动后由 [win32-cli-verify.txt](test-evidence/win32-cli-verify.txt) 验证：
+
+- `NTVSD_SHA256=CD67...`、`NTVSDCTL_SHA256=B06B...`、`VERSION=0.3.0`；`NATIVE_EXE_EXISTS=False`；`BOOT_EXECUTE=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init`。
+- 只剩一个 `--resident` supervisor：`RESIDENT_COUNT=1`、`LAUNCHER_COUNT=0`、`RESIDENT_PID=432 PARENT_PID=424 PARENT_EXISTS=False`；`probe-path.service` 作为子进程运行。
+- **PEB 映像路径修复**：`IMAGE_PATH_NAME=C:\Windows\ntvsd\bin\svc_stub.exe`。子进程 PEB 的 `ProcessParameters->ImagePathName` 现在是完整 DOS 路径，而不是裸文件名 `svc_stub.exe`。
+- 非管理员 Win32 PowerShell 中运行 `ntvsdctl.exe ping` 得到 `ntvsdctl: access denied; run elevated (Administrators group).`；截图见 [win32-cli-access-denied.png](images/win32-cli-access-denied.png)。
+
+### 0.3 Win32 CLI 与语义回归
+
+在提升后的 Win32 PowerShell 中通过 `ntvsdctl.exe` 实际执行（完整输出见 [win32-cli-verify.txt](test-evidence/win32-cli-verify.txt)）：
+
+| 测试 | 结果 |
+| --- | --- |
+| `ntvsdctl ping` | 退出码 0，`pong` |
+| `ntvsdctl status` | 退出码 0，显示 `ntvsd supervisor: running` 和 5 个 unit；`probe-path.service` 为 `active (running)` |
+| `ntvsdctl start` / `stop` / `restart`（无 unit） | 均为退出码 2，正文 `At least one unit name is required.` |
+| `ntvsdctl enable enable-test.service`（一个目标缺失） | 退出码 1，`Target missing.target is not installed.`；`GOOD_MARKER_AFTER_PARTIAL=False`，没有留下部分启用标记 |
+| `ntvsdctl enable enable-ok.service` | 退出码 0，创建 `good.target.wants\enable-ok.service`；`is-enabled` 返回 `enabled` |
+| `ntvsdctl disable enable-test.service`（仅有扫描发现的外来标记） | 退出码 0，输出 `Removed enable link ghost.target.wants -> enable-test.service` 和 `Disabled enable-test.service.`，没有误报 `not enabled`；标记已删除 |
+| `ntvsdctl --output ... status` | 退出码 0，响应正文同时写入输出文件（528 字节） |
+| `ntvsdctl stop` / `start` / `stop` probe-path.service | 退出码均 0；`svc_stub.exe` 数量依次为 0 / 1 / 0 |
+| `ntvsdctl exit` | 退出码 0，正文显示停止全部 unit 并退出；`NTVSD_AFTER_EXIT=0`、`STUB_AFTER_EXIT=0` |
+| `command:` 日志 | `LOG_COMMAND_LINES=15`，日志尾行包含 `command: START/STOP probe-path.service -> 0` |
+
+### 0.4 停止传播队列压力回归
+
+为了验证多个 target 共享依赖时停止传播队列不会因重复项挤占容量，准备 8 个 target（`qa01.target`..`qa08.target`）各 `Wants=` 同样的 16 个 simple 服务，第 9 个 target（`qa09.target`）`Wants=unique-svc.service`；`default.target` 拉起这 9 个 target。共加载 27 个 unit，见 [queue-setup.txt](test-evidence/queue-setup.txt)。
+
+冷启动后 [verify-queue.txt](test-evidence/verify-queue.txt) 记录：
+
+- `STUB_BEFORE_STOP=17`，`unique-svc.service` 与 `stress01.service` 的 `is-active` 均为 0 / `active`；`status` 显示 9 个 target 和 17 个服务均为活动状态。
+- `ntvsdctl stop qa01.target ... qa09.target` 退出码 0，逐项停止 9 个 target 和全部 17 个服务。
+- `STUB_AFTER_STOP=0`；`unique-svc.service`、`stress01.service`、`qa09.target` 的 `is-active` 均返回 3 / `inactive`；`status` 中这些 unit 全部为 `inactive`。
+- 随后的 `ntvsdctl exit` 返回 0，`NTVSD_AFTER_EXIT=0`、`STUB_AFTER_EXIT=0`。
+
+### 0.5 清理与当前 VM 状态
+
+测试结束后通过管理员 PowerShell 清理测试单元、`bin\svc_stub.exe`、`testrun`、临时脚本和日志文件，见 [cleanup-0.3.0.txt](test-evidence/cleanup-0.3.0.txt)：`BOOT_AFTER` 仍只有 autocheck 与 `ntvsd.exe init`，`UNITS_AFTER=`，`NATIVE_EXE_EXISTS=False`，`NTVSD_PROCESSES=0`，`VERSION_FILE=0.3.0`。VM 随后关机。
+
+0.3.0 未覆盖：x86 未在 x86 Windows 实际运行；`uninstall.ps1 -RestoreBoot` / `-Purge`、运行中安装拒绝、`restart`、`ExecStop=`、`Restart=` 自动重启、冲突/失败分支、关机通知仍未在 0.3.0 上逐项重跑。
+
+以下第 1–10 节保留 0.2.0 的历史验证记录；当前版本的结论以本节为准。
+
+## 1. 0.2.0 历史环境
 
 ## 1. 环境
 
@@ -69,7 +141,7 @@ TRACE=START boot-hold pid=492
 - `boot-mark.service` 已作为 oneshot 成功结束，`boot-hold.service` 仍以 child of resident 的身份运行。Native 服务生命周期跨过了 Win32 启动，没有被引导器退出或 Parent 返回终止；
 - 该观察证明引导器没有等待 `default.target` 或服务结束。父进程退出时目标已启动是由上述 trace 观察到的结果，代码本身并不等待该结果，因此启动排序或时间关系不能仅凭此断言。
 
-## 4. CLI、命名管道与临时 NativeShell 测试夹具
+## 4. 0.2.0 CLI、命名管道与临时 NativeShell 测试夹具
 
 ### 4.1 Win32 无法连接默认管道
 
@@ -82,9 +154,9 @@ CONNECT_ERROR=None ... System.UnauthorizedAccessException ...
 CONNECT_ERROR=Asynchronous ... System.UnauthorizedAccessException ...
 ```
 
-即 Win32 能看到 `\\.\pipe\ntvsd`，但 `NamedPipeClientStream.Connect` 返回“对路径的访问被拒绝”。管道由 SYSTEM 上下文的 supervisor 以系统默认安全描述符创建；这不是管道不存在或 supervisor 未运行。`fork-verify.txt` 中的 `PIPE_ERROR` 只是同一连接失败的编码损坏记录，清晰的异常类型见 `pipe-access.txt`。
+即 Win32 能看到 `\\.\pipe\ntvsd`，但 `NamedPipeClientStream.Connect` 返回“对路径的访问被拒绝”。这是 0.2.0 在默认安全描述符下的结果；0.3.0 已改为显式 DACL 并提供 `ntvsdctl.exe`，见第 0 节。`fork-verify.txt` 中的 `PIPE_ERROR` 只是同一连接失败的编码损坏记录，清晰的异常类型见 `pipe-access.txt`。
 
-由此，最终 VM 在 Win32 阶段没有受支持的管理客户端：要执行 `exit` 需要自备 Native 客户端；没有客户端时只能在 Win32 强制结束 `ntvsd`（这会跳过 `ExecStop=`）。
+因此在 0.2.0 的最终 VM 在 Win32 阶段没有受支持的管理客户端：要执行 `exit` 需要自备 Native 客户端；没有客户端时只能在 Win32 强制结束 `ntvsd`（这会跳过 `ExecStop=`）。0.3.0 的 Win32 CLI 回归见第 0 节。
 
 ### 4.2 一次性 Native test client
 
@@ -108,7 +180,7 @@ default.target      active             -
 - Native 客户端执行 `ping` 得到 `pong`；`status` 显示新的 `ntvsd supervisor: running` 摘要、3 个 unit 和活动服务 PID。
 - 这是在 AD00 构建上的测试，不是最终 F531 构建；NativeShell 不由 ntvsd 启动或管理，加它只用于在早期 Native 阶段调用 CLI。
 - 用户随后退出了 NativeShell；清理记录显示 ntvsd 仍需要被停止（`NTVSD_BEFORE=424`），说明 shell 退出不会结束 supervisor。
-- **`ntvsd.exe exit` / `manager-exit` 的最终 VM 端到端路径未完成复验**：Win32 连接被拒绝，临时客户端测试中也没有留下一次成功的 CLI exit 证据。停止逻辑属于已有 manager 代码，但本轮不能把它记作通过。同样，`command:` 日志记录路径没有通过最终 CLI 调用实测；已验证的是启动、目标/服务事件和最终空载启动的日志。
+- **0.2.0 的 `ntvsd.exe exit` / `manager-exit` 最终 VM 端到端路径未完成复验**：Win32 连接被拒绝，临时客户端测试中也没有留下一次成功的 CLI exit 证据。0.3.0 已通过 `ntvsdctl.exe exit` 实测，见第 0 节。
 
 ## 5. 持久化日志
 
@@ -218,15 +290,15 @@ LOG_EXISTS=True
 
 旧记录：[final-state.txt](test-evidence/final-state.txt)、`images/final-clean-boot.png`、`images/final-smoke.png`（均对应 0.1.0，仅作历史）。
 
-## 9. 未覆盖或仅部分覆盖
+## 9. 0.2.0 未覆盖或仅部分覆盖
 
 - x86 只做了构建、PE 与导入验证，未在 x86 Native Windows 上运行。
 - `init` 创建 `--resident` 子进程失败的路径没有在 VM 中诱导失败；代码会写日志/启动画面并返回 0。
 - `default.target` 启动部分失败、子进程因锁冲突或初始加载失败而退出的路径没有做逐项 VM 压测；空载（目标不存在）与正常目标启动已覆盖。
-- 最终的 `ntvsd.exe exit` / `manager-exit` 未通过 CLI 端到端复验；`command:` 日志行和停止事务也没有最终 CLI 实测。运行中 supervisor 在 VM 中是通过强制停止来清理的。
-- 最终构建上的 `stop`/`restart`、`ExecStop=`、`Restart=` 自动重启、停止传播、`ExecStop=` 超时、非 Native 拒绝等管理语义没有在新架构上逐项重跑。
+- 0.2.0 的 `ntvsd.exe exit` / `manager-exit` 未通过 CLI 端到端复验；0.3.0 已通过 `ntvsdctl.exe exit` 复验并验证 `NTVSD_AFTER_EXIT=0`。运行中 supervisor 当时是通过强制停止来清理的。
+- 0.2.0 构建上的 `stop`/`restart`、`ExecStop=`、`Restart=` 自动重启、停止传播、`ExecStop=` 超时、非 Native 拒绝等管理语义没有在新架构上逐项重跑。0.3.0 已复验 `stop`/`start` 与 9 个 target 的共享闭包停止传播（第 0.4 节）；`restart`、`ExecStop=`、`Restart=` 仍未重跑。
 - 没有自动日志轮转、日志级别、错误输出捕获；写入失败和超大响应截断没有专项测试。
-- Win32 管理员连接命名管道被拒绝；没有测试其他 DACL、其他用户上下文或自备 Native 管理客户端的权限边界。
+- 0.2.0 时 Win32 管理员连接命名管道被拒绝；0.3.0 已用显式 SYSTEM+Administrators DACL 和 `ntvsdctl.exe` 覆盖管理员访问，并用截图记录非管理员拒绝；没有测试远程 IPC 或其他自定义 ACL。
 - 多客户端并发、恶意请求、长时间稳定性、在高负载下父进程返回延迟、关机通知、服务派生子进程清理均未做压力测试。
 - `uninstall.ps1 -RestoreBoot` / `-Purge`、运行中安装拒绝、旧 session 警告没有在最终 VM 中实际执行/逐项核对。
 
@@ -244,4 +316,4 @@ VM：
 
 - 安装器/卸载器和 `BootExecute` 修改需要管理员 PowerShell；Native init 阶段可用 VNC 或物理键盘观察。
 - 测试夹具为 `tests/units/boot-mark.service`、`tests/units/boot-hold.service` 与 `tests/units/default.target`；测试时在 `default.target` 中 `Wants=` 这两个服务，并将 `svc_stub.exe` 放到 `C:\Windows\ntvsd\bin\`、trace 目录设为 `C:\Windows\ntvsd\testrun\`（二者不在发行包中）。
-- 修改 `BootExecute` 前请创建 VM 快照或保留 WinRE 恢复手段。引导器现在不会等待服务或会话，但损坏的钩子二进制仍可能影响早期启动。若需要从 Win32 停止 supervisor，且没有自备 Native 客户端，只能强制结束 `ntvsd` 并自行清理遗留服务。
+- 修改 `BootExecute` 前请创建 VM 快照或保留 WinRE 恢复手段。引导器现在不会等待服务或会话，但损坏的钩子二进制仍可能影响早期启动。0.3.0 起可在管理员 Win32 PowerShell 中使用 `C:\Windows\ntvsd\ntvsdctl.exe exit` 停止 supervisor；强制结束仍会跳过 `ExecStop=`。

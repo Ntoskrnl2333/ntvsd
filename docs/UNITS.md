@@ -52,7 +52,7 @@ C:\Windows\ntvsd\units\
 - 找不到 `default.target` 时，supervisor 记录空闲启动并继续驻留；不会报致命错误，也不会退出。
 - `default.target` 启动失败只影响该次启动事务；supervisor 仍保持常驻。target 停止或所有服务退出也不会结束 supervisor。
 - `default.target` 不需要 `[Install]` 段。旧 unit 中的 `Session=` 现在按未知键忽略；安装器会对此和遗留的 `native-shell.service` 发出警告，但不会自动改写或删除这些文件。
-- 需要交互会话或 CLI 时，由另一个 Native 进程连接 supervisor 的命名管道；ntvsd 不提供 shell，也不依赖 NativeShell。
+- 需要 CLI 时，Win32 下使用管理员 `ntvsdctl.exe`，或在 Native 进程中使用 `ntvsd.exe` 的 CLI 连接 supervisor 的命名管道；ntvsd 不提供 shell，也不依赖 NativeShell。
 
 supervisor 持续运行到显式 `exit`、遇到管道监听等致命错误、被终止或系统关闭。其退出语义见下文“supervisor 退出”。
 
@@ -126,11 +126,11 @@ supervisor 持续运行到显式 `exit`、遇到管道监听等致命错误、�
 
 - 要求 `UNIT` 已加载且没有加载错误；
 - 要求所列 target 已安装、是合法 target 且没有加载错误；
-- 创建目录 `C:\Windows\ntvsd\units\<target>.wants\` 或 `.requires\` 和空标记文件；
+- 先校验全部 `WantedBy=` / `RequiredBy=` target，全部可用后才创建目录 `C:\Windows\ntvsd\units\<target>.wants\` 或 `.requires\` 和空标记文件；坏 target 不会留下部分启用标记；
 - 重复 enable 是幂等的；没有任何 `WantedBy=` / `RequiredBy=` 时报错；
 - 完成后 supervisor 重新加载 unit，标记文件成为该 target 的 `Wants=` / `Requires=` 条目。
 
-`disable UNIT` 移除该 unit 的已知 target 标记，并扫描 `units\` 下所有 `.wants` / `.requires` 目录删除指向本 unit 的标记文件。即使 target 文件已删除，也能清理残留标记。标记文件不是符号链接，跨文件系统/权限环境更简单。
+`disable UNIT` 移除该 unit 的已知 target 标记，并扫描 `units\` 下所有 `.wants` / `.requires` 目录删除指向本 unit 的标记文件。即使 target 文件已删除，也能清理残留标记；通过扫描删除的标记也会计入“已移除”，不会误报“未启用”。标记文件不是符号链接，跨文件系统/权限环境更简单。
 
 `is-enabled` 对当前已加载 target 的标记文件做检查：任一处存在即 `enabled`（退出码 0），否则 `disabled`（退出码 1）。
 

@@ -390,6 +390,7 @@ static int create_link(const NtvsdUnit *unit, const char *target, int required,
 typedef struct {
     const char *unit_name;
     NtvsdOutput *out;
+    int removed;
 } DisableContext;
 
 static int disable_marker_callback(const char *name, void *context)
@@ -409,6 +410,7 @@ static int disable_marker_callback(const char *name, void *context)
         {
             ntvsd_out_appendf(ctx->out, "Removed enable link %s -> %s\n",
                               name, ctx->unit_name);
+            ctx->removed = 1;
         }
         else
         {
@@ -459,9 +461,6 @@ int ntvsd_enable_unit(NtvsdSupervisor *sup, const char *name, int enable,
                 ntvsd_out_appendf(out, "Target %s is not installed.\n", target);
                 return 1;
             }
-            if (create_link(unit, target, 0, out) != 0)
-                return 1;
-            changed = 1;
         }
         for (i = 0; i < unit->config.required_by_count; i++)
         {
@@ -471,7 +470,18 @@ int ntvsd_enable_unit(NtvsdSupervisor *sup, const char *name, int enable,
                 ntvsd_out_appendf(out, "Target %s is not installed.\n", target);
                 return 1;
             }
-            if (create_link(unit, target, 1, out) != 0)
+        }
+        /* Validate every target before creating any link so a bad install
+           target cannot leave a partially enabled unit behind. */
+        for (i = 0; i < unit->config.wanted_by_count; i++)
+        {
+            if (create_link(unit, unit->config.wanted_by[i], 0, out) != 0)
+                return 1;
+            changed = 1;
+        }
+        for (i = 0; i < unit->config.required_by_count; i++)
+        {
+            if (create_link(unit, unit->config.required_by[i], 1, out) != 0)
                 return 1;
             changed = 1;
         }
@@ -513,12 +523,13 @@ int ntvsd_enable_unit(NtvsdSupervisor *sup, const char *name, int enable,
         }
         dctx.unit_name = unit->config.name;
         dctx.out = out;
+        dctx.removed = 0;
         if (ntvsd_list_dir(NTVSD_UNIT_DIR, disable_marker_callback, &dctx) != 0)
         {
             ntvsd_out_appendf(out, "Cannot scan unit directory for enable links.\n");
             return 1;
         }
-        if (!removed)
+        if (!removed && !dctx.removed)
             ntvsd_out_appendf(out, "Unit %s is not enabled.\n", name);
         ntvsd_out_appendf(out, "Disabled %s.\n", name);
     }

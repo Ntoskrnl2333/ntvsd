@@ -419,6 +419,15 @@ static int build_topo(const NtvsdSupervisor *sup, const int *mask, int *order,
 /* Stop transactions                                                         */
 /* ------------------------------------------------------------------------- */
 
+static void soft_queue_add(int *queue, unsigned *count,
+                           unsigned char *queued, int idx)
+{
+    if (idx < 0 || (unsigned)idx >= NTVSD_MAX_UNITS || queued[idx])
+        return;
+    queued[idx] = 1;
+    queue[(*count)++] = idx;
+}
+
 static int stop_indices(NtvsdSupervisor *sup, const int *requested,
                         unsigned request_count, NtvsdOutput *out,
                         int propagate_dependents)
@@ -433,12 +442,14 @@ static int stop_indices(NtvsdSupervisor *sup, const int *requested,
     int changed;
     unsigned qh, qt;
     int queue[NTVSD_MAX_UNITS];
+    unsigned char queued[NTVSD_MAX_UNITS];
     char err[NTVSD_UNIT_ERR_MAX];
     int failed = 0;
 
     memset(mask, 0, sizeof(mask));
     memset(hard, 0, sizeof(hard));
     memset(soft, 0, sizeof(soft));
+    memset(queued, 0, sizeof(queued));
 
     for (i = 0; i < request_count; i++)
     {
@@ -491,14 +502,12 @@ static int stop_indices(NtvsdSupervisor *sup, const int *requested,
         for (d = 0; d < c->requires_count; d++)
         {
             int x = ntvsd_unit_find(sup, c->requires[d]);
-            if (x >= 0 && qt < NTVSD_MAX_UNITS)
-                queue[qt++] = x;
+            soft_queue_add(queue, &qt, queued, x);
         }
         for (d = 0; d < c->wants_count; d++)
         {
             int x = ntvsd_unit_find(sup, c->wants[d]);
-            if (x >= 0 && qt < NTVSD_MAX_UNITS)
-                queue[qt++] = x;
+            soft_queue_add(queue, &qt, queued, x);
         }
     }
     while (qh < qt)
@@ -515,14 +524,12 @@ static int stop_indices(NtvsdSupervisor *sup, const int *requested,
             for (d = 0; d < c->requires_count; d++)
             {
                 int y = ntvsd_unit_find(sup, c->requires[d]);
-                if (y >= 0 && qt < NTVSD_MAX_UNITS)
-                    queue[qt++] = y;
+                soft_queue_add(queue, &qt, queued, y);
             }
             for (d = 0; d < c->wants_count; d++)
             {
                 int y = ntvsd_unit_find(sup, c->wants[d]);
-                if (y >= 0 && qt < NTVSD_MAX_UNITS)
-                    queue[qt++] = y;
+                soft_queue_add(queue, &qt, queued, y);
             }
         }
     }
@@ -924,7 +931,7 @@ static int resolve_args(const NtvsdSupervisor *sup,
     if (argc == 0)
     {
         ntvsd_out_appendf(out, "At least one unit name is required.\n");
-        return -1;
+        return 2;
     }
     for (i = 0; i < argc; i++)
     {
@@ -933,13 +940,13 @@ static int resolve_args(const NtvsdSupervisor *sup,
         if (!ntvsd_unit_name_valid(args[i], &kind))
         {
             ntvsd_out_appendf(out, "Invalid unit name: %s\n", args[i]);
-            return -1;
+            return 1;
         }
         idx = ntvsd_unit_find(sup, args[i]);
         if (idx < 0)
         {
             ntvsd_out_appendf(out, "Unit %s could not be found.\n", args[i]);
-            return -1;
+            return 1;
         }
         indices[i] = idx;
     }
@@ -950,14 +957,16 @@ int ntvsd_cmd_start(NtvsdSupervisor *sup, char args[][NTVSD_UNIT_NAME_MAX],
                     unsigned argc, NtvsdOutput *out)
 {
     int indices[NTVSD_MAX_ARGS];
+    int resolve_rc;
     if (argc > NTVSD_MAX_ARGS)
     {
         ntvsd_out_appendf(out, "Too many unit arguments (max %u).\n",
                           NTVSD_MAX_ARGS);
         return 1;
     }
-    if (resolve_args(sup, args, argc, indices, out) != 0)
-        return 1;
+    resolve_rc = resolve_args(sup, args, argc, indices, out);
+    if (resolve_rc != 0)
+        return resolve_rc;
     return start_indices(sup, indices, argc, out);
 }
 
@@ -965,14 +974,16 @@ int ntvsd_cmd_stop(NtvsdSupervisor *sup, char args[][NTVSD_UNIT_NAME_MAX],
                    unsigned argc, NtvsdOutput *out)
 {
     int indices[NTVSD_MAX_ARGS];
+    int resolve_rc;
     if (argc > NTVSD_MAX_ARGS)
     {
         ntvsd_out_appendf(out, "Too many unit arguments (max %u).\n",
                           NTVSD_MAX_ARGS);
         return 1;
     }
-    if (resolve_args(sup, args, argc, indices, out) != 0)
-        return 1;
+    resolve_rc = resolve_args(sup, args, argc, indices, out);
+    if (resolve_rc != 0)
+        return resolve_rc;
     return stop_indices(sup, indices, argc, out, 1);
 }
 
@@ -981,14 +992,16 @@ int ntvsd_cmd_restart(NtvsdSupervisor *sup, char args[][NTVSD_UNIT_NAME_MAX],
 {
     int indices[NTVSD_MAX_ARGS];
     unsigned i;
+    int resolve_rc;
     if (argc > NTVSD_MAX_ARGS)
     {
         ntvsd_out_appendf(out, "Too many unit arguments (max %u).\n",
                           NTVSD_MAX_ARGS);
         return 1;
     }
-    if (resolve_args(sup, args, argc, indices, out) != 0)
-        return 1;
+    resolve_rc = resolve_args(sup, args, argc, indices, out);
+    if (resolve_rc != 0)
+        return resolve_rc;
     for (i = 0; i < argc; i++)
     {
         ntvsd_out_appendf(out, "Restarting %s...\n",

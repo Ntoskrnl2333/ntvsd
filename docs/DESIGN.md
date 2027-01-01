@@ -56,6 +56,7 @@ smss.exe
 | `src/unit_store.c` | 扫描 unit 目录、解析、启用标记、重载、runtime-only 保留、enable/disable |
 | `src/unit_parse.c` | 纯 C、可宿主测试的 `key=value` 解析器与时间解析 |
 | `src/ntio.c` | NT 文件/目录 I/O、PE 校验、进程创建/等待/终止、管道客户端、输出、调试日志 |
+| `src/win32/ntvsdctl.c` | Win32 控制台管理客户端，通过 `\\.\pipe\ntvsd` 连接 supervisor |
 | `include/ntapi.h` | 为避免依赖完整 NDK/phnt 而手写的最小 NT API 声明与结构定义 |
 | `include/ntvsd_unit.h` | 不依赖 Windows 头的 unit 配置模型 |
 | `include/ntvsd.h` | 运行时结构、常量、跨模块接口与日志声明 |
@@ -162,7 +163,7 @@ supervisor 既不等待 Win32，也不被 Win32 等待。`default.target` 的启
 
 1. 初始 `mask` = 请求的 unit；普通 stop 时 `hard` = 请求的 unit，restart 使用 `propagate_dependents=0` 从而不硬传播。
 2. 硬传播（普通 stop）：循环扫描活动/运行中/待重启且有 `Requires=` 指向 `hard` 成员的 unit，将其加入 `mask` 并标记 `hard`，重复到不动点。
-3. target 闭包：把所有在 `mask` 中的 target 的 `Requires=` / `Wants=` 依赖入队；对需要停止（非 inactive、有进程或待重启）且尚未在 `mask` 的成员加入并标记 `soft`；若加入的是 target，继续展开它的依赖。
+3. target 闭包：把所有在 `mask` 中的 target 的 `Requires=` / `Wants=` 依赖入队；队列用 `queued` 标记去重，避免多个 target 共享依赖时重复入队挤占容量。对需要停止（非 inactive、有进程或待重启）且尚未在 `mask` 的成员加入并标记 `soft`；若加入的是 target，继续展开它的依赖。
 4. 共享保护：反复扫描 `soft` 且非 `hard` 的成员；如果存在 `mask` 外的活动/运行中/待重启 unit，其 `Requires=` 或 `Wants=` 引用该成员，则把该成员从 `mask` 中移除。反复到不动点。移除一个被保留的 target 后，下一轮它成为“外部活动 unit”，从而继续保留它自己的依赖。
 5. 用第 5 节的图（只看 `mask` 内节点）做拓扑排序，再逆序执行。
 6. target：直接清理为 inactive 并打印；service：执行下一节的停止流程。
@@ -207,7 +208,7 @@ tick 做两件事：
    - `Subsystem == 1`；
    - `Machine` 与当前构建架构一致（x64: `0x8664`，x86: `0x014C`）；
    - 不是 DLL（Characteristics 不包含 `IMAGE_FILE_DLL`）。
-3. 把路径、命令行、DLL 目录（`C:\Windows\System32`）、工作目录转换为 Unicode；使用空环境块，调用 `RtlCreateProcessParameters`。
+3. 把完整 DOS 映像路径、命令行、DLL 目录（`C:\Windows\System32`）、工作目录转换为 Unicode；使用空环境块，调用 `RtlCreateProcessParameters`。`ImagePathName` 必须是完整 DOS 路径，不能只传文件名，否则子进程 PEB 中的 `ImagePathName` 会是裸文件名。
 4. `RtlDosPathNameToNtPathName_U` 生成 NT 映像路径，`RtlCreateUserProcess` 创建挂起进程。
 5. 再次检查返回的 `SECTION_IMAGE_INFORMATION.SubSystemType == 1`；`NtResumeThread` 启动线程，关闭线程句柄；服务启动保留进程句柄与 PID，引导器则关闭句柄后返回。
 6. 释放 Unicode 字符串与进程参数。
@@ -236,6 +237,7 @@ tick 做两件事：
 - 单线程一次处理一个请求；处理完成后关闭该实例并创建下一个监听实例。客户端在打开失败时重试。
 - 出错/客户端断开后关闭实例并重建监听；不会因为单个坏请求退出。
 - 没有会话结束标志，也没有监听循环的自动交接检查；监听持续到 `exit` 或致命错误。
+- 命名管道对象带显式 DACL：只授予 `SYSTEM` 与内置 `Administrators` 完全控制（`GENERIC_ALL | FILE_ALL_ACCESS`）。其他用户即使能列出 `\\.\pipe\ntvsd` 也无法连接。
 
 ### 客户端
 
@@ -244,7 +246,9 @@ tick 做两件事：
 - 同步发送、同步接收；解析响应首行退出码并返回之。
 - `--output FILE` 额外写入响应正文。
 
-管道由 SYSTEM 上下文中的 supervisor 以系统默认安全描述符创建，没有自定义 DACL。在本次 Windows 10 VM 上，Win32 管理员 PowerShell 可以看到管道名，但连接得到“访问被拒绝”。目前没有受支持的 Win32 CLI 客户端；需要在 Win32 阶段管理 supervisor 时，只能使用自备的 Native 客户端或强制结束进程。这属于当前安全边界，不是安装器或 unit 的配置问题。
+Win32 客户端 `ntvsdctl.exe` 使用标准 Win32 API（`CreateFileW` 连接 `\\.\pipe\ntvsd`，`ReadFile`/`WriteFile` 收发同一帧协议），使用相同的命令、退出码和输出文件语义。它是普通控制台程序，只在管理员提升后的令牌下可用；没有可用的管道实例时约每 100 ms 重试，最多约 3 秒。它不会创建 supervisor，也不能运行 `init`/`--resident`。
+
+管道由 SYSTEM 上下文中的 supervisor 创建，但设置了显式 DACL（SYSTEM 与 Administrators 完全控制），因此管理员 Win32 客户端可以连接，非管理员或其他受限令牌会被拒绝。这是当前安全边界：没有可配置 ACL、远程 IPC 或非管理员委托。
 
 ## 10. 启动阶段集成
 
@@ -289,7 +293,7 @@ BootExecute (REG_MULTI_SZ):
 | restart | 依赖关系中的 job 图 | service 只重启本身；target 重停闭包 |
 | enable | 符号链接 | 空标记文件 |
 | 常驻进程 | PID 1（或 user manager） | `BootExecute` 引导器 fork 出的子进程；不是 PID 1，跨越 Win32 阶段 |
-| 交互会话 | 由 getty/display manager 等管理 | 没有；不提供 NativeShell，CLI 需要外部 Native 客户端 |
+| 交互会话 | 由 getty/display manager 等管理 | 没有；不提供 NativeShell，Native CLI 需要外部 Native 客户端，Win32 使用 `ntvsdctl.exe` |
 | Win32 | 无 | 不管理；引导器返回后由 `smss.exe` 启动，与 supervisor 并行 |
 | 客户端拉起 | systemd 已常驻 | 客户端只连接已有 supervisor，不会按需拉起 |
 | 配置重载 | 显式 daemon-reload | 每条远程命令前自动重新扫描 |
@@ -297,10 +301,10 @@ BootExecute (REG_MULTI_SZ):
 
 ## 12. 安全与可靠性边界
 
-- Native 程序在早期启动/受信任管理环境运行；本项目假设管理员控制 unit 目录和可执行文件。CLI 不做权限校验或用户分离。
+- Native 程序在早期启动/受信任管理环境运行；本项目假设管理员控制 unit 目录和可执行文件。CLI 不做逐个用户的权限校验；管道 DACL 只允许 SYSTEM 与 Administrators。
 - 服务以 supervisor 的令牌/完整性运行（通常为 BootExecute 的 SYSTEM）。没有 `User=`、`Group=`。
 - 服务不限制可写路径；可执行路径只要求绝对盘符路径并通过 Native PE 校验，不限制安装目录。
-- 命名管道使用系统默认安全描述符，没有专用 DACL。本次测试中高完整性 Win32 客户端被拒绝；不同系统配置下的访问结果应以实际 DACL 为准，不应把管道暴露为跨机器服务。
+- 命名管道使用显式 DACL，只授予 SYSTEM 与内置 Administrators 完全控制；非管理员、未提升的受限令牌会被拒绝。没有可配置 ACL，也不应把管道暴露为跨机器服务。
 - 没有服务级资源限制、cgroup、作业对象、CPU/内存/IO 配额；服务派生的子进程不被跟踪，也没有孤儿收养/回收。
 - 服务可以访问与 supervisor 相同的文件/注册表，其自身输出不由 ntvsd 捕获或隔离。
 - 没有跨 supervisor 重启的状态持久化；强杀 supervisor 会留下服务进程，新实例不会接管它们。
@@ -336,6 +340,6 @@ BootExecute (REG_MULTI_SZ):
 - Windows 关机/重启通知、对 Win32 子系统的任何管理；
 - `RestartSteps=`、启动速率限制、失败计数持久化；
 - 动态并行 job、跨 supervisor 恢复/接管、无锁热升级；
-- 远程/非本机 IPC 和可配置 ACL、内置 Win32 管理客户端、NativeShell 会话宿主。
+- 远程/非本机 IPC 和可配置 ACL、NativeShell 会话宿主。
 
 这些限制在 [README](../README.md#已知限制) 与 [TESTING](TESTING.md) 中有面向使用者的说明。

@@ -42,6 +42,11 @@ foreach ($arch in @('x64', 'x86')) {
     }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'ntvsd.exe')
+    $cli = Join-Path $projectRoot "build\$arch\ntvsdctl.exe"
+    if (-not (Test-Path -LiteralPath $cli)) {
+        throw "missing Win32 CLI output: $cli"
+    }
+    Copy-Item -LiteralPath $cli -Destination (Join-Path $stage 'ntvsdctl.exe')
     foreach ($item in @('README.md', 'LICENSE', 'VERSION', 'docs', 'examples')) {
         $src = Join-Path $projectRoot $item
         if (Test-Path -LiteralPath $src) {

@@ -629,14 +629,12 @@ NTSTATUS ntvsd_spawn(const char *command_line, const char *working_dir,
     UNICODE_STRING wide_dll;
     UNICODE_STRING wide_cwd;
     UNICODE_STRING nt_image;
-    UNICODE_STRING image_name;
     UNICODE_STRING dll_path;
     UNICODE_STRING current_dir;
     UNICODE_STRING cmd_line;
     PRTL_USER_PROCESS_PARAMETERS params = NULL;
     RTL_USER_PROCESS_INFORMATION info;
     WCHAR empty_env[2] = {0, 0};
-    PWSTR file_part = NULL;
     NTSTATUS status;
     BOOLEAN wide_path_ok = FALSE;
     BOOLEAN wide_cmd_ok = FALSE;
@@ -682,7 +680,7 @@ NTSTATUS ntvsd_spawn(const char *command_line, const char *working_dir,
     nt_image.Length = 0;
     nt_image.MaximumLength = 0;
     nt_image.Buffer = NULL;
-    if (!RtlDosPathNameToNtPathName_U(wide_path.Buffer, &nt_image, &file_part,
+    if (!RtlDosPathNameToNtPathName_U(wide_path.Buffer, &nt_image, NULL,
                                       NULL))
     {
         status = STATUS_INVALID_PARAMETER;
@@ -691,12 +689,14 @@ NTSTATUS ntvsd_spawn(const char *command_line, const char *working_dir,
         goto done;
     }
     nt_ok = TRUE;
-    RtlInitUnicodeString(&image_name, file_part);
     RtlInitUnicodeString(&dll_path, wide_dll.Buffer);
     RtlInitUnicodeString(&current_dir, wide_cwd.Buffer);
     RtlInitUnicodeString(&cmd_line, wide_cmd.Buffer);
 
-    status = RtlCreateProcessParameters(&params, &image_name, &dll_path,
+    /* PEB->ProcessParameters->ImagePathName must be the full DOS path. Using
+       only the file part here makes services see a bare file name from PEB
+       based APIs such as GetModuleFileName. */
+    status = RtlCreateProcessParameters(&params, &wide_path, &dll_path,
                                         &current_dir, &cmd_line, empty_env,
                                         NULL, NULL, NULL, NULL);
     if (!NT_SUCCESS(status))

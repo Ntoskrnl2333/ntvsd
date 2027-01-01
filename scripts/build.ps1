@@ -292,4 +292,43 @@ foreach ($arch in $archList) {
         Write-Host ("Symbols: {0}" -f $outputPdb)
     }
     Write-Host ("Command script: {0}" -f $cmdFile)
+
+    # --- Win32 control client -------------------------------------------------
+    # ntvsdctl.exe is a normal Windows console program. It is built with the
+    # Visual Studio environment (Windows SDK headers/libraries), not the WDK
+    # Native configuration used for ntvsd.exe above.
+    $win32Source = Join-Parts (Join-Parts (Join-Parts $projectRoot 'src') 'win32') 'ntvsdctl.c'
+    if (-not (Test-Path -LiteralPath $win32Source)) {
+        throw "missing Win32 CLI source: $win32Source"
+    }
+    $win32Exe = Join-Parts $archBuildDir 'ntvsdctl.exe'
+    $win32Obj = Join-Parts $archBuildDir 'ntvsdctl.obj'
+    $win32CmdFile = Join-Parts $archBuildDir ('build-win32-' + $arch + '.cmd')
+    if (Test-Path -LiteralPath $win32Exe) {
+        Remove-Item -LiteralPath $win32Exe -Force
+    }
+    $win32Batch = @()
+    $win32Batch += '@echo off'
+    $win32Batch += 'setlocal'
+    $win32Batch += ('call "' + $vsDevCmd + '" -arch=' + $vsArch + ' -host_arch=amd64 >nul')
+    $win32Batch += 'if errorlevel 1 exit /b 1'
+    $win32Batch += ('cd /d "' + $archBuildDir + '"')
+    $win32Batch += ('cl /nologo /TC /W4 /O2 /GS /D_CRT_SECURE_NO_WARNINGS /I"' + (Join-Parts $projectRoot 'include') + '" /I"' + $generatedDir + '" "' + $win32Source + '" /Fe:"' + $win32Exe + '" /Fo:"' + $win32Obj + '"')
+    $win32Batch += 'if errorlevel 1 exit /b 1'
+    $win32Batch += ('if not exist "' + $win32Exe + '" exit /b 1')
+    $win32Batch += 'exit /b 0'
+    [IO.File]::WriteAllText($win32CmdFile, (($win32Batch -join "`r`n") + "`r`n"), [Text.Encoding]::ASCII)
+
+    Write-Host ("-- Building ntvsdctl ({0}) as a Win32 console client --" -f $arch)
+    & cmd.exe /d /c $win32CmdFile
+    if ($LASTEXITCODE -ne 0) {
+        throw ("Win32 CLI build failed for {0} (exit code {1}); command script: {2}" -f $arch, $LASTEXITCODE, $win32CmdFile)
+    }
+    $win32Bytes = [IO.File]::ReadAllBytes($win32Exe)
+    $win32PeOffset = [BitConverter]::ToInt32($win32Bytes, 0x3C)
+    $win32Subsystem = [BitConverter]::ToUInt16($win32Bytes, $win32PeOffset + 0x18 + 0x44)
+    if ($win32Subsystem -ne 3) {
+        throw ("unexpected PE subsystem {0} in {1} (expected Windows CUI=3)" -f $win32Subsystem, $win32Exe)
+    }
+    Write-Host ("Built {0} ({1} bytes, subsystem=Windows console)" -f $win32Exe, (Get-Item -LiteralPath $win32Exe).Length)
 }

@@ -15,6 +15,59 @@ typedef struct {
 
 static NTSTATUS g_event_status = STATUS_SUCCESS;
 
+typedef struct {
+    UCHAR Revision;
+    UCHAR SubAuthorityCount;
+    SID_IDENTIFIER_AUTHORITY IdentifierAuthority;
+    ULONG SubAuthority[2];
+} NtvsdSid;
+
+#define NTVSD_PIPE_ACL_SIZE 256
+#define NTVSD_PIPE_ALL_ACCESS (GENERIC_ALL | FILE_ALL_ACCESS)
+
+/* The pipe is created by the SYSTEM supervisor but is also the management
+   interface used from Win32. Grant full access to SYSTEM and the built-in
+   Administrators group; other users remain excluded by the explicit DACL. */
+static NTSTATUS build_pipe_security(SECURITY_DESCRIPTOR *sd, UCHAR *acl_storage,
+                                    ULONG acl_storage_size)
+{
+    NtvsdSid system_sid;
+    NtvsdSid admin_sid;
+    NTSTATUS status;
+
+    if (acl_storage_size < sizeof(ACL) || acl_storage_size > 0xFFFF)
+        return STATUS_INVALID_PARAMETER;
+
+    memset(&system_sid, 0, sizeof(system_sid));
+    system_sid.Revision = 1;
+    system_sid.SubAuthorityCount = 1;
+    system_sid.IdentifierAuthority.Value[5] = 5;
+    system_sid.SubAuthority[0] = SECURITY_LOCAL_SYSTEM_RID;
+
+    memset(&admin_sid, 0, sizeof(admin_sid));
+    admin_sid.Revision = 1;
+    admin_sid.SubAuthorityCount = 2;
+    admin_sid.IdentifierAuthority.Value[5] = 5;
+    admin_sid.SubAuthority[0] = SECURITY_BUILTIN_DOMAIN_RID;
+    admin_sid.SubAuthority[1] = DOMAIN_ALIAS_RID_ADMINS;
+
+    status = RtlCreateAcl((PACL)acl_storage, acl_storage_size, ACL_REVISION);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = RtlAddAccessAllowedAce((PACL)acl_storage, ACL_REVISION,
+                                    NTVSD_PIPE_ALL_ACCESS, (PSID)&system_sid);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = RtlAddAccessAllowedAce((PACL)acl_storage, ACL_REVISION,
+                                    NTVSD_PIPE_ALL_ACCESS, (PSID)&admin_sid);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = RtlCreateSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION);
+    if (!NT_SUCCESS(status))
+        return status;
+    return RtlSetDaclSecurityDescriptor(sd, TRUE, (PACL)acl_storage, FALSE);
+}
+
 static int acquire_instance_lock(HANDLE *out)
 {
     UNICODE_STRING name;
@@ -53,6 +106,8 @@ static NTSTATUS create_listener(PipeListener *listener)
     IO_STATUS_BLOCK iosb;
     NTSTATUS status;
     LARGE_INTEGER default_timeout;
+    SECURITY_DESCRIPTOR pipe_sd;
+    UCHAR acl_storage[NTVSD_PIPE_ACL_SIZE];
     static const PCWSTR paths[2] = {
         L"\\Device\\NamedPipe\\ntvsd",
         L"\\??\\pipe\\ntvsd"
@@ -67,6 +122,9 @@ static NTSTATUS create_listener(PipeListener *listener)
         if (!NT_SUCCESS(status))
             return status;
     }
+    status = build_pipe_security(&pipe_sd, acl_storage, sizeof(acl_storage));
+    if (!NT_SUCCESS(status))
+        return status;
     /* NtCreateNamedPipeFile expects a relative (negative) timeout, even for
        non-blocking pipe instances. 50 seconds mirrors the Win32 default. */
     default_timeout.QuadPart = -50000LL * 10000LL;
@@ -75,7 +133,8 @@ static NTSTATUS create_listener(PipeListener *listener)
     {
         listener->pipe = NULL;
         RtlInitUnicodeString(&name, paths[attempt]);
-        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE, NULL,
+                                   &pipe_sd);
         iosb.Status = STATUS_PENDING;
         iosb.Information = 0;
         iosb.Pointer = NULL;

@@ -4,7 +4,7 @@ Windows Native Mode 的 Native 阶段引导器与常驻服务管理器。它由 
 
 - 版本：由根目录的 `VERSION` 文件提供；构建脚本生成编译期头文件，CI 和打包脚本直接读取该文件
 - 安装目录：`C:\Windows\ntvsd\`
-- 产物：`Subsystem=Native`、入口 `NtProcessStartup`、只导入 `ntdll.dll` 的 x64/x86 可执行文件
+- 产物：`ntvsd.exe` 是 `Subsystem=Native`、入口 `NtProcessStartup`、只导入 `ntdll.dll` 的 x64/x86 可执行文件；`ntvsdctl.exe` 是同架构的 Win32 管理客户端
 - 不依赖 NativeShell，也没有 `Session=` 或内置交互 shell
 - GitHub Actions：自动测试/构建，`main` 发布正式 Release，`develop` 发布 Pre-release，见 [docs/CI.md](docs/CI.md)
 
@@ -45,7 +45,7 @@ smss.exe
 
 这是一个 Native 服务引导器与常驻 supervisor，不是 Windows 的 PID 1 init。它不管理 Win32 进程或 Win32 服务。
 
-ntvsd 的启动流程不再依赖 NativeShell，安装器也不再配置或生成 NativeShell 会话。init 只用 `--resident` 启动自身，不启动交互会话。安装器不会自动删除 `C:\Windows\System32\native.exe`；要彻底卸载 NativeShell，需确认不再使用后另行删除该文件。CLI 仍需由 Native 进程运行（Win32 PowerShell 不能执行 Native 映像）。命名管道默认安全描述符可能拒绝 Win32 管理员客户端；该限制见[已知限制](#已知限制)。
+ntvsd 的启动流程不再依赖 NativeShell，安装器也不再配置或生成 NativeShell 会话。init 只用 `--resident` 启动自身，不启动交互会话。安装器不会自动删除 `C:\Windows\System32\native.exe`；要彻底卸载 NativeShell，需确认不再使用后另行删除该文件。`ntvsd.exe` 的 CLI 仍需由 Native 进程运行（Win32 PowerShell 不能执行 Native 映像）；Win32 下使用随包提供的 `ntvsdctl.exe`（需要管理员权限）。
 
 如果子进程因锁冲突、unit 加载失败或自身启动错误而退出，`init` 已经返回，Win32 仍会继续启动；原因记录在日志中。
 
@@ -65,7 +65,7 @@ ntvsd 的启动流程不再依赖 NativeShell，安装器也不再配置或生�
 | 启用 | `enable` / `disable` 使用 `WantedBy=` / `RequiredBy=` 生成标记文件 |
 | 日志 | 追加写入 `C:\Windows\ntvsd\logs\ntvsd.log`：引导器、supervisor、unit 启停/退出/重启与 CLI 请求 |
 | 原生性校验 | 启动前检查 PE `Subsystem=1`、架构匹配、非 DLL，只允许 Native 可执行文件 |
-| 界面 | 单个 `ntvsd.exe` 同时是 boot 引导器（`init`）、常驻 supervisor（`--resident`）和 CLI；CLI 只连接已有 supervisor |
+| 界面 | `ntvsd.exe` 同时是 boot 引导器（`init`）、常驻 supervisor（`--resident`）和 Native CLI；`ntvsdctl.exe` 是 Win32 管理客户端。两者都只连接已有 supervisor |
 | 启动集成 | `ntvsd.exe init` fork 常驻自身后立即返回，不阻塞 Win32 子系统启动 |
 
 没有实现 timer、统一日志服务、socket activation、cgroup、用户切换、环境变量注入、服务 stdout/stderr 捕获等特性。详见[设计文档](docs/DESIGN.md)与[已知限制](#已知限制)。
@@ -86,7 +86,7 @@ pwsh scripts\build.ps1 -Architecture x64
 pwsh scripts\build.ps1 -Architecture x86
 ```
 
-产物位于 `build\x64\ntvsd.exe`、`build\x86\ntvsd.exe`。构建脚本会验证 PE `Subsystem=Native` 且导入表只有 `ntdll.dll`。x64 产物在虚拟机中运行验证；x86 产物通过了相同的编译、链接与 PE/导入检查，但没有在 x86 Native 环境运行过。
+产物位于 `build\x64\ntvsd.exe`、`build\x86\ntvsd.exe`，以及 Win32 客户端 `build\x64\ntvsdctl.exe`、`build\x86\ntvsdctl.exe`。构建脚本会验证 `ntvsd.exe` 的 PE `Subsystem=Native` 且导入表只有 `ntdll.dll`，并验证 `ntvsdctl.exe` 是 Windows 控制台子系统。x64 产物在虚拟机中运行验证；x86 产物通过了编译、链接与 PE 检查，但没有在 x86 环境运行过。
 
 版本号的唯一来源是根目录的 `VERSION` 文件。`scripts\build.ps1` 读取并校验 SemVer 后，在 `build\generated\ntvsd_version.h` 生成 `NTVSD_VERSION` 宏供 C 代码使用；CI 和打包脚本直接读取同一个 `VERSION` 文件。
 
@@ -129,7 +129,7 @@ pwsh scripts\package.ps1
 
 安装脚本会：
 
-1. 把 `ntvsd.exe`、`README.md`、`LICENSE`、`VERSION`、文档和示例复制到 `C:\Windows\ntvsd\`，保留已有的 `units\`，并创建 `logs\`；
+1. 把 `ntvsd.exe`、`ntvsdctl.exe`、`README.md`、`LICENSE`、`VERSION`、文档和示例复制到 `C:\Windows\ntvsd\`，保留已有的 `units\`，并创建 `logs\`；
 2. 不创建 `default.target`，也不创建任何会话服务；
 3. 使用 `-RegisterBoot` 时，把原 `BootExecute` 保存到 `boot-execute.original.txt`，然后替换为 `autocheck autochk *` 加 `C:\Windows\ntvsd\ntvsd.exe init`。**其他非 autocheck 条目会被移除**（例如 NativeShell 的 `native Hello World!`）。脚本会打印被移除的条目；
 4. 对旧的 `Session=` 配置或 `native-shell.service` 给出警告，但不会自动改写 unit 文件；
@@ -137,9 +137,9 @@ pwsh scripts\package.ps1
 
 `BootExecute` 是阻塞式的，但 `init` 引导器只等待自身 fork 成功就返回，不等待 Native 服务或 `default.target`。这保证 Win32 启动不受 Native 单元影响，也意味着服务启动可能晚于 Win32。
 
-升级或卸载前需要停止常驻子进程；安装器检测到 `ntvsd` 正在运行时会拒绝继续。在 Win32 阶段没有内置的 Native 管理客户端可用，可以：
+升级或卸载前需要停止常驻子进程；安装器检测到 `ntvsd` 正在运行时会拒绝继续。在 Win32 阶段可以：
 
-- 从自备的 Native 客户端执行 `C:\Windows\ntvsd\ntvsd.exe exit`；或
+- 在管理员 Win32 PowerShell 中执行 `C:\Windows\ntvsd\ntvsdctl.exe exit`；或在 Native 客户端执行 `C:\Windows\ntvsd\ntvsd.exe exit`；或
 - 在管理员 Win32 PowerShell 中执行 `Stop-Process -Name ntvsd -Force`。这会直接结束 supervisor，已启动的服务进程可能残留，需要自行处理。
 
 卸载：
@@ -157,6 +157,7 @@ pwsh scripts\package.ps1
 ```text
 C:\Windows\ntvsd\
 ├─ ntvsd.exe
+├─ ntvsdctl.exe            ← Win32 管理客户端（管理员）
 ├─ units\                 ← 放 .service / .target
 ├─ run\                   ← supervisor 锁文件
 ├─ logs\                  ← ntvsd.log（追加写入）
@@ -169,22 +170,22 @@ C:\Windows\ntvsd\
 
 ## 使用
 
-Native 程序需要由 Native 进程启动，Win32 进程不能直接运行 `ntvsd.exe`。常驻 supervisor 由 boot 引导器启动；之后可由另一个 Native 进程调用 CLI（例如后续的 Native 管理工具或测试壳）。CLI 不会按需启动 supervisor：
+原生的 `ntvsd.exe` 是 Native 映像，Win32 进程不能直接运行它；Win32 下使用随包提供的 `ntvsdctl.exe`（普通 Win32 控制台程序，必须从管理员提示符运行）。常驻 supervisor 由 boot 引导器启动；Native 客户端仍可调用 `ntvsd.exe` 的 CLI。两者接受相同命令、都不按需启动 supervisor：
 
 ```text
-C:\Windows\ntvsd\ntvsd.exe status
-C:\Windows\ntvsd\ntvsd.exe list-unit-files
-C:\Windows\ntvsd\ntvsd.exe enable hello.service
-C:\Windows\ntvsd\ntvsd.exe start hello.target
-C:\Windows\ntvsd\ntvsd.exe status hello.service
-C:\Windows\ntvsd\ntvsd.exe is-active hello.service
-C:\Windows\ntvsd\ntvsd.exe stop hello.target
-C:\Windows\ntvsd\ntvsd.exe exit
+C:\Windows\ntvsd\ntvsdctl.exe status
+C:\Windows\ntvsd\ntvsdctl.exe list-unit-files
+C:\Windows\ntvsd\ntvsdctl.exe enable hello.service
+C:\Windows\ntvsd\ntvsdctl.exe start hello.target
+C:\Windows\ntvsd\ntvsdctl.exe status hello.service
+C:\Windows\ntvsd\ntvsdctl.exe is-active hello.service
+C:\Windows\ntvsd\ntvsdctl.exe stop hello.target
+C:\Windows\ntvsd\ntvsdctl.exe exit
 ```
 
-`exit` 停止所有 unit（包括 target）并退出常驻 supervisor；它不影响已经在运行的 Win32。直接强制结束 `ntvsd` 不会运行 `ExecStop=`，也不会清理由它启动的服务进程。
+`exit` 停止所有 unit（包括 target）并退出常驻 supervisor；它不影响已经在运行的 Win32。直接强制结束 `ntvsd` 不会运行 `ExecStop=`，也不会清理由它启动的服务进程。`ntvsdctl.exe` 的程序名是 `ntvsdctl`，`help` 与 `version` 在本地处理，其余命令通过命名管道发送给常驻 supervisor。
 
-CLI 的完整命令表、退出码与管道协议见 [docs/CLI.md](docs/CLI.md)。命名管道使用默认安全描述符，Win32 管理员 PowerShell 连接时可能得到“访问被拒绝”（见[已知限制](#已知限制)），因此当前不要在 Win32 上依赖自定义管道客户端来管理 supervisor。
+CLI 的完整命令表、退出码与管道协议见 [docs/CLI.md](docs/CLI.md)。命名管道只授予 SYSTEM 与内置 Administrators 组访问权限；Win32 端必须以管理员身份运行 `ntvsdctl.exe`，其他用户连接会被拒绝。
 
 ### 启动时启用的服务
 
@@ -258,8 +259,8 @@ C:\Windows\ntvsd\logs\ntvsd.log
 
 - 它只管理 Native 服务和 Native 目标，不管理 Win32 子系统或 Win32 服务；它也不是 Windows 的 PID 1 init。
 - 引导器不等待常驻子进程就绪或 `default.target` 启动；`init` 返回时目标可能尚未启动完成。若子进程启动失败，Win32 仍会继续，问题只能从日志/启动画面得知。
-- 不提供 NativeShell 或任何交互 shell；CLI 需要由 Native 进程调用。Win32 阶段 `ntvsd.exe` 不能从 Win32 PowerShell 直接运行。
-- 命名管道由常驻 supervisor 在 SYSTEM 上下文创建，使用系统默认安全描述符；Win32 管理员 PowerShell 的命名管道客户端连接时可能得到“访问被拒绝”。这是面向受信任 Native 管理客户端的接口，目前没有 Win32 管理客户端。
+- 不提供 NativeShell 或任何交互 shell；Native CLI 需要由 Native 进程调用，Win32 下使用 `ntvsdctl.exe`。
+- 命名管道由常驻 supervisor 在 SYSTEM 上下文创建，DACL 只授予 SYSTEM 和 Administrators；非管理员或受限令牌的 Win32 客户端连接会被拒绝。没有可配置 ACL 或远程 IPC。
 - 常驻 supervisor 在 Win32 阶段继续运行，升级/卸载前必须显式停止（`exit` 或强制结束）。强制结束不会运行 `ExecStop=`，已启动的服务进程可能残留；`uninstall.ps1 -Purge` 目前只检查 supervisor 是否运行，不检查这些遗留服务。
 - 服务只跟踪直接创建的主进程；服务的子进程不会被自动枚举、终止或收养。
 - 日志仅追加、不自动轮转，不捕获服务 stdout/stderr，也不提供日志级别配置。
@@ -277,7 +278,7 @@ C:\Windows\ntvsd\logs\ntvsd.log
 
 - [docs/DESIGN.md](docs/DESIGN.md)：架构、自 fork 生命周期、日志、事务语义、启动集成、安全与限制
 - [docs/UNITS.md](docs/UNITS.md)：service/target 文件格式、全部键与 `default.target` 启动语义
-- [docs/CLI.md](docs/CLI.md)：CLI、退出码、IPC、日志与 Native 管理客户端限制
+- [docs/CLI.md](docs/CLI.md)：Native CLI 与 Win32 `ntvsdctl.exe`、退出码、IPC、日志与权限边界
 - [docs/TESTING.md](docs/TESTING.md)：宿主机与 Windows 10 VM 验证记录、日志和进程证据
 - [docs/CI.md](docs/CI.md)：GitHub Actions 构建、WDK 缓存、标签与 Release 发布规则
 - [docs/test-evidence/](docs/test-evidence/)：回归的输出、日志和进程事件轨迹

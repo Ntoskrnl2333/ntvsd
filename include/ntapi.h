@@ -306,6 +306,15 @@ NTSYSAPI NTSTATUS NTAPI RtlCreateUserProcess(
     HANDLE ParentProcess, BOOLEAN CurrentDirectory, HANDLE DebugPort,
     HANDLE ExceptionPort, PRTL_USER_PROCESS_INFORMATION ProcessInfo);
 
+NTSYSAPI NTSTATUS NTAPI RtlCreateAcl(PACL Acl, ULONG AclLength, ULONG AclRevision);
+NTSYSAPI NTSTATUS NTAPI RtlAddAccessAllowedAce(PACL Acl, ULONG AceRevision,
+                                               ACCESS_MASK AccessMask, PSID Sid);
+NTSYSAPI NTSTATUS NTAPI RtlCreateSecurityDescriptor(
+    PSECURITY_DESCRIPTOR SecurityDescriptor, ULONG Revision);
+NTSYSAPI NTSTATUS NTAPI RtlSetDaclSecurityDescriptor(
+    PSECURITY_DESCRIPTOR SecurityDescriptor, BOOLEAN DaclPresent,
+    PACL Dacl, BOOLEAN DaclDefaulted);
+
 NTSYSAPI VOID NTAPI RtlInitUnicodeString(PUNICODE_STRING DestinationString,
                                         PCWSTR SourceString);
 NTSYSAPI VOID NTAPI RtlInitAnsiString(PANSI_STRING DestinationString,

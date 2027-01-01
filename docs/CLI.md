@@ -6,6 +6,8 @@
 - `ntvsd.exe --resident`：常驻 supervisor（内部模式），启动 `default.target`（若存在）、监督 Native 服务并服务命令管道。
 - 其他参数：CLI 客户端，只连接已有的常驻 supervisor。
 
+`ntvsdctl.exe` 是随包提供的 Win32 控制台管理客户端（普通 Win32 进程），通过 `\\.\pipe\ntvsd` 连接同一个常驻 supervisor，命令与退出码与 `ntvsd.exe` 的远程 CLI 一致。它不会按需启动 supervisor，也不支持 `init` / `--resident` 这两个 Native 角色。管道 DACL 只授予 SYSTEM 与内置 Administrators，因此 `ntvsdctl.exe` 需要从管理员提示符运行。
+
 `BootExecute` 只调用 `init`。CLI 不会按需启动 supervisor，也不会启动任何后台进程；找不到管道时，等待约 3 秒后打印 `ntvsd: supervisor is not running.` 并返回 3。
 
 ```text
@@ -13,9 +15,9 @@ Usage: ntvsd [--output FILE] COMMAND [UNIT...]
        ntvsd init
 ```
 
-`--output FILE`（别名 `-o FILE`、`--output=FILE`）把**响应正文**额外写到指定文件（覆盖已有内容）。文件路径必须是绝对盘符路径；写入失败返回 4。启动画面的输出仍然会打印。
+`--output FILE`（别名 `-o FILE`、`--output=FILE`）把**响应正文**额外写到指定文件（覆盖已有内容）；`ntvsd.exe` 与 `ntvsdctl.exe` 都支持，写入失败返回 4。`ntvsd.exe` 的路径必须是绝对盘符路径；`ntvsdctl.exe` 使用普通 Win32 文件路径。启动画面的输出仍然会打印。
 
-由于引导器已经 fork 出常驻副本，Win32 启动后 `ntvsd.exe` 不能由 Win32 PowerShell 直接执行（Win32 进程不能启动 Native 映像）。CLI 需要另一个 Native 进程来调用；本项目不再附带 NativeShell。
+由于引导器已经 fork 出常驻副本，Win32 启动后 `ntvsd.exe` 不能由 Win32 PowerShell 直接执行（Win32 进程不能启动 Native 映像）。Windows 桌面阶段请使用 `ntvsdctl.exe`（见第 6 节）；`ntvsd.exe` 的 CLI 只能由另一个 Native 进程调用。本项目不再附带 NativeShell。
 
 ## 1. 命令表
 
@@ -98,7 +100,7 @@ Usage: ntvsd [--output FILE] COMMAND [UNIT...]
 客户端与 supervisor 通过 Native 命名管道通信：
 
 - 服务端创建：`\Device\NamedPipe\ntvsd`（备用路径 `\??\pipe\ntvsd` 也会尝试创建）
-- 客户端连接：`\Device\NamedPipe\ntvsd`
+- Native 客户端连接：`\Device\NamedPipe\ntvsd`；Win32 客户端连接：`\\.\pipe\ntvsd`
 - 单实例、字节流、最大 4 个 pipe 实例、服务端一次只处理一个请求；客户端在 open 失败时每 100 ms 重试，最多约 3 秒。
 - 帧格式（小端 `ULONG` 长度前缀）：
 
@@ -120,13 +122,33 @@ response_length bytes: "<exitcode>\n<human-readable body>"
 
 服务端按字节流读取；在监听态下使用重叠 `NtReadFile` 事件等待并轮询 tick，不持有多个线程。响应通过重叠 `NtWriteFile` 发回。
 
-管道使用默认安全描述符。VM 中 Win32 管理员 PowerShell 的 `NamedPipeClientStream` 虽然能在大约 3 秒内看到 `\\.\pipe\ntvsd`，但连接时得到“访问被拒绝”，`Get-ChildItem \\.\pipe\` 可以列出该名称。NativeShell 以前能管理是因为它和 BootExecute 一样运行在 SYSTEM 的 Native 上下文。**当前没有受支持的 Win32 管理客户端**；需要在 Win32 停止 supervisor 时，只能强制结束 `ntvsd`，或者使用自备的 Native 客户端。
+管道由常驻 supervisor 在 SYSTEM 上下文创建，并显式设置 DACL：只授予 `SYSTEM` 与内置 `Administrators` 组完全控制（`GENERIC_ALL | FILE_ALL_ACCESS`），不授予其他用户。Win32 管理员（提升后的令牌）可通过 `ntvsdctl.exe` 或自备 `NamedPipeClientStream` 客户端连接；非管理员用户或未提升的受限令牌会被拒绝。DACL 不可配置，也不支持远程/跨机器 IPC。
 
 ## 5. 输出
 
-- 默认使用 `NtDisplayString` 打印到启动画面。
-- 不使用 Win32 控制台，没有 stdout/stderr 句柄或 ANSI 颜色。
+- `ntvsd.exe` 默认使用 `NtDisplayString` 打印到启动画面；不使用 Win32 控制台，没有 stdout/stderr 句柄或 ANSI 颜色。
+- `ntvsdctl.exe` 是普通 Win32 控制台程序：响应正文写到 stdout，错误（连接失败、参数错误、输出文件写入失败）写到 stderr。
 - 输出较长时按行分块写入，避免超过 `NtDisplayString` 的舒适长度。
 - 引导器的启动消息在子进程创建前后打印；常驻 supervisor 的启动输出由子进程打印。`init` 返回后 Win32 可能很快接管屏幕，因此完整调试信息应以 `logs\ntvsd.log` 为准。
 - `--output FILE` 仅写响应正文（不含第一行的退出码），可用于 Native 客户端做脚本化调用。
 - 没有统一的服务日志；ntvsd 自己的持久化日志只有 `logs\ntvsd.log`。
+
+## 6. Win32 客户端 `ntvsdctl.exe`
+
+`ntvsdctl.exe` 与 `ntvsd.exe` 一起安装到 `C:\Windows\ntvsd\`，每个架构的发布包只包含匹配的 Win32 客户端。它是普通 `Subsystem=Windows` 控制台程序，由 Visual Studio / Windows SDK 构建，不需要 NativeShell，也不会加载 `ntvsd.exe`。
+
+```powershell
+# 必须从管理员 PowerShell / 终端运行
+C:\Windows\ntvsd\ntvsdctl.exe ping
+C:\Windows\ntvsd\ntvsdctl.exe status
+C:\Windows\ntvsd\ntvsdctl.exe start hello.target
+C:\Windows\ntvsd\ntvsdctl.exe stop hello.target
+C:\Windows\ntvsd\ntvsdctl.exe enable hello.service
+C:\Windows\ntvsd\ntvsdctl.exe exit
+```
+
+- 支持的远程命令：`start`、`stop`、`restart`、`status`、`is-active`、`list-units`、`list-unit-files`、`enable`、`disable`、`is-enabled`、`daemon-reload`（`reload`）、`ping`、`exit`（`manager-exit`）；`help` 与 `version` 在本地处理。
+- 退出码与 `ntvsd.exe` 相同：0 成功；1 unit/操作错误；2 用法错误（包括 `start`/`stop`/`restart` 缺少 unit）；3 无法连接 supervisor（supervisor 未运行、不是管理员而被 DACL 拒绝、管道错误）；4 `--output` 写入失败。
+- 管道不存在或正在重建时约每 100 ms 重试一次，最多约 3 秒；`ntvsdctl.exe` 不会启动 supervisor。
+- `--output FILE` 写入响应正文；正文同时打印到 stdout。
+- 它不能执行 `init` 或 `--resident`（这两个只属于 Native `ntvsd.exe`），也不能在 Win32 中直接运行 `ntvsd.exe`。

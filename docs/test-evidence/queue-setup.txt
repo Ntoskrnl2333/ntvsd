@@ -1,0 +1,7 @@
+QUEUE_SETUP_START=2027-01-02T01:30:15.1544274+08:00
+UNIT_COUNT=27
+UNITS=default.target,qa01.target,qa02.target,qa03.target,qa04.target,qa05.target,qa06.target,qa07.target,qa08.target,qa09.target,stress01.service,stress02.service,stress03.service,stress04.service,stress05.service,stress06.service,stress07.service,stress08.service,stress09.service,stress10.service,stress11.service,stress12.service,stress13.service,stress14.service,stress15.service,stress16.service,unique-svc.service
+SHARED_COUNT=16
+QA09_CONTENT=[Unit] | Description=Queue stress target 9 | Wants=unique-svc.service | After=unique-svc.service
+NTVSD_PROCESSES=0
+QUEUE_SETUP_OK

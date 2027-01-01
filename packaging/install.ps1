@@ -29,6 +29,7 @@ $ErrorActionPreference = 'Stop'
 $installDir = 'C:\Windows\ntvsd'
 $unitDir = Join-Path $installDir 'units'
 $sourceExe = Join-Path $SourceDir 'ntvsd.exe'
+$sourceCli = Join-Path $SourceDir 'ntvsdctl.exe'
 $smKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
 $hook = 'C:\Windows\ntvsd\ntvsd.exe init'
 $backup = Join-Path $installDir 'boot-execute.original.txt'
@@ -37,6 +38,9 @@ $hookPattern = '(?i)^C:\\Windows\\ntvsd\\ntvsd\.exe\s+(?:boot|init)$'
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
     throw "ntvsd.exe was not found next to install.ps1: $sourceExe"
 }
+if (-not (Test-Path -LiteralPath $sourceCli -PathType Leaf)) {
+    throw "ntvsdctl.exe was not found next to install.ps1: $sourceCli"
+}
 $running = Get-Process -Name ntvsd -ErrorAction SilentlyContinue
 if ($running) {
     throw "ntvsd is running. Stop it first: from Win32 run 'Stop-Process -Name ntvsd -Force', or from a Native client run 'C:\Windows\ntvsd\ntvsd.exe exit'."
@@ -44,6 +48,7 @@ if ($running) {
 
 New-Item -ItemType Directory -Force -Path $installDir, $unitDir, (Join-Path $installDir 'run'), (Join-Path $installDir 'logs') | Out-Null
 Copy-Item -LiteralPath $sourceExe -Destination (Join-Path $installDir 'ntvsd.exe') -Force
+Copy-Item -LiteralPath $sourceCli -Destination (Join-Path $installDir 'ntvsdctl.exe') -Force
 foreach ($item in @('README.md', 'LICENSE', 'VERSION', 'docs', 'examples')) {
     $src = Join-Path $SourceDir $item
     if (Test-Path -LiteralPath $src) {
@@ -64,6 +69,7 @@ if (Test-Path -LiteralPath (Join-Path $unitDir 'native-shell.service') -PathType
 }
 
 Write-Host "Installed: $installDir\ntvsd.exe"
+Write-Host "Win32 CLI: $installDir\ntvsdctl.exe (run elevated)"
 Write-Host "Units:     $unitDir"
 
 if ($RegisterBoot) {
@@ -94,5 +100,5 @@ if ($RegisterBoot) {
 }
 
 Write-Host ''
-Write-Host "Add .service/.target files to $installDir\units (for example a default.target), then use a Native client or the command pipe to control the resident supervisor."
-Write-Host "  C:\Windows\ntvsd\ntvsd.exe list-units"
+Write-Host "Add .service/.target files to $installDir\units (for example a default.target), then control the resident supervisor with $installDir\ntvsdctl.exe (elevated) or a Native client."
+Write-Host "  C:\Windows\ntvsd\ntvsdctl.exe status"

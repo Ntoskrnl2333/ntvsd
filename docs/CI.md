@@ -24,7 +24,7 @@
    - 缓存路径：`C:\WinDDK\7600.16385.1`
    - 缓存 key：`wdk-7.1.0-windows-2022-v1`
    - 缓存未命中时，`scripts/ci/setup-wdk.ps1 -ToolsDir C:\WinDDK` 会下载微软官方 WDK 7.1.0 ISO（约 620 MB）、下载 LessMSI、解包 MSI 并合并头文件/库/工具树。首次 CI 会比较慢，后续运行从缓存恢复。
-5. `scripts/build.ps1 -Architecture all` 构建 x64 与 x86 Native 可执行文件，并检查 `Subsystem=Native` 和仅导入 `ntdll.dll`。
+5. `scripts/build.ps1 -Architecture all` 构建 x64 与 x86 的 Native `ntvsd.exe`，并检查 `Subsystem=Native` 和仅导入 `ntdll.dll`；同时用 Visual Studio 的 Win32 配置构建同架构的 `ntvsdctl.exe` 控制台客户端并检查 `Subsystem=Windows`。
 6. `scripts/package.ps1 -SkipBuild -Version $env:VERSION` 生成：
    - `ntvsd-<version>-x64.zip`
    - `ntvsd-<version>-x86.zip`
