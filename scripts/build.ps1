@@ -59,6 +59,18 @@ if (-not $TargetName) {
     $TargetName = Split-Path -Leaf $projectRoot
 }
 
+# --- Version ----------------------------------------------------------------
+# VERSION is the single source of truth for the product version. Scripts read
+# it directly; the compiler gets it through a generated header below.
+$versionFile = Join-Parts $projectRoot 'VERSION'
+if (-not (Test-Path -LiteralPath $versionFile)) {
+    throw "version file not found: $versionFile"
+}
+$version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
+    throw "VERSION is not SemVer-compatible: $version"
+}
+
 # --- Sources ----------------------------------------------------------------
 $srcDir = Join-Parts $projectRoot 'src'
 if (-not (Test-Path -LiteralPath $srcDir)) {
@@ -132,6 +144,19 @@ if ($BuildDir) {
     $buildRoot = Join-Parts $projectRoot 'build'
 }
 
+$generatedDir = Join-Parts $buildRoot 'generated'
+New-Item -ItemType Directory -Force -Path $generatedDir | Out-Null
+$versionHeader = Join-Parts $generatedDir 'ntvsd_version.h'
+$versionHeaderLines = @(
+    '/* Generated from the VERSION file by scripts\build.ps1. Do not edit. */',
+    '#ifndef NTVSD_VERSION_H',
+    '#define NTVSD_VERSION_H',
+    ('#define NTVSD_VERSION "' + $version + '"'),
+    '#endif',
+    ''
+)
+[IO.File]::WriteAllText($versionHeader, ($versionHeaderLines -join "`r`n"), [Text.Encoding]::ASCII)
+
 $archList = @()
 if ($Architecture -eq 'all') {
     $archList = @('x86', 'x64')
@@ -191,6 +216,7 @@ foreach ($arch in $archList) {
 
     $includeDirs = @(
         (Join-Parts $projectRoot 'include'),
+        $generatedDir,
         (Join-Parts $projectRoot 'src'),
         (Join-Parts $wdkRoot 'inc\ddk'),
         (Join-Parts $wdkRoot 'inc\api'),

@@ -800,6 +800,11 @@ void ntvsd_supervisor_tick(NtvsdSupervisor *sup)
     unsigned long long now = ntvsd_now_ms();
     unsigned i;
 
+    /* Once shutdown starts, exited services must not be restarted while the
+       remaining units are being stopped. */
+    if (sup->shutdown_requested)
+        return;
+
     for (i = 0; i < sup->unit_count; i++)
     {
         NtvsdUnit *u = &sup->units[i];
@@ -868,6 +873,13 @@ void ntvsd_supervisor_tick(NtvsdSupervisor *sup)
             rt->restart_at_ms = ntvsd_now_ms() + u->config.restart_ms;
         }
     }
+
+    /* The interactive session ending makes the init finish the Native
+       phase. A restart-pending session still counts as alive, so an
+       explicit Restart= policy keeps init in the session. */
+    if (sup->init_mode && sup->session_started && !sup->session_ended &&
+        ntvsd_init_session_ended(sup))
+        sup->session_ended = 1;
 }
 
 int ntvsd_supervisor_has_live_units(const NtvsdSupervisor *sup)
@@ -974,8 +986,20 @@ int ntvsd_cmd_status(NtvsdSupervisor *sup, char args[][NTVSD_UNIT_NAME_MAX],
     unsigned a;
     if (argc == 0)
     {
-        ntvsd_out_appendf(out, "ntvsd supervisor: running\n");
+        int session_idx;
+        ntvsd_out_appendf(out, "ntvsd init: running\n");
         ntvsd_out_appendf(out, "units loaded: %u\n\n", sup->unit_count);
+        session_idx = sup->session_unit[0]
+                          ? ntvsd_unit_find(sup, sup->session_unit)
+                          : -1;
+        if (session_idx >= 0)
+            ntvsd_out_appendf(out, "native session: %s (%s)\n\n",
+                              sup->session_unit,
+                              ntvsd_state_name(
+                                  sup->units[session_idx].runtime.state));
+        else if (sup->session_unit[0])
+            ntvsd_out_appendf(out, "native session: %s (missing)\n\n",
+                              sup->session_unit);
         return ntvsd_units_list(sup, out, 0);
     }
     if (argc > NTVSD_MAX_ARGS)
@@ -1098,20 +1122,105 @@ int ntvsd_cmd_is_active(NtvsdSupervisor *sup,
     return all_active ? 0 : 3;
 }
 
-int ntvsd_cmd_boot(NtvsdSupervisor *sup, NtvsdOutput *out)
+int ntvsd_init_resolve_session(NtvsdSupervisor *sup, char *err, size_t errcap)
+{
+    int target_idx;
+    int session_idx;
+    NtvsdUnitKind kind;
+
+    sup->init_mode = 1;
+    sup->session_started = 0;
+    sup->session_unit[0] = '\0';
+    sup->shutdown_requested = 0;
+
+    target_idx = ntvsd_unit_find(sup, "default.target");
+    if (target_idx < 0)
+    {
+        if (err && errcap)
+            _snprintf(err, errcap,
+                      "default.target is not installed");
+        return -1;
+    }
+    if (sup->units[target_idx].config.load_error[0] != '\0')
+    {
+        if (err && errcap)
+            _snprintf(err, errcap, "default.target: %s",
+                      sup->units[target_idx].config.load_error);
+        return -1;
+    }
+    if (sup->units[target_idx].config.session_unit[0] == '\0')
+    {
+        if (err && errcap)
+            _snprintf(err, errcap,
+                      "default.target has no Session=; no Native session is configured");
+        return -1;
+    }
+    if (!ntvsd_unit_name_valid(sup->units[target_idx].config.session_unit,
+                               &kind) ||
+        kind != NTVSD_UNIT_SERVICE)
+    {
+        if (err && errcap)
+            _snprintf(err, errcap,
+                      "default.target Session= must name a .service unit");
+        return -1;
+    }
+    session_idx = ntvsd_unit_find(sup,
+                                  sup->units[target_idx].config.session_unit);
+    if (session_idx < 0)
+    {
+        if (err && errcap)
+            _snprintf(err, errcap, "session unit %s is not installed",
+                      sup->units[target_idx].config.session_unit);
+        return -1;
+    }
+    if (sup->units[session_idx].config.load_error[0] != '\0')
+    {
+        if (err && errcap)
+            _snprintf(err, errcap, "session unit %s: %s",
+                      sup->units[session_idx].config.name,
+                      sup->units[session_idx].config.load_error);
+        return -1;
+    }
+    if (sup->units[session_idx].config.kind != NTVSD_UNIT_SERVICE ||
+        sup->units[session_idx].config.service_type != NTVSD_SERVICE_SIMPLE ||
+        !sup->units[session_idx].config.has_exec_start)
+    {
+        if (err && errcap)
+            _snprintf(err, errcap,
+                      "session unit %s must be a Type=simple service with ExecStart=",
+                      sup->units[session_idx].config.name);
+        return -1;
+    }
+    if (ntvsd_dep_contains(sup->units[target_idx].config.wants,
+                           sup->units[target_idx].config.wants_count,
+                           sup->units[session_idx].config.name) ||
+        ntvsd_dep_contains(sup->units[target_idx].config.requires,
+                           sup->units[target_idx].config.requires_count,
+                           sup->units[session_idx].config.name))
+    {
+        if (err && errcap)
+            _snprintf(err, errcap,
+                      "session unit %s must not be wanted or required by default.target; the init starts it after the target",
+                      sup->units[session_idx].config.name);
+        return -1;
+    }
+    _snprintf(sup->session_unit, sizeof(sup->session_unit), "%s",
+              sup->units[session_idx].config.name);
+    sup->session_unit[sizeof(sup->session_unit) - 1] = '\0';
+    return 0;
+}
+
+int ntvsd_init_session_ended(const NtvsdSupervisor *sup)
 {
     int idx;
-    int req[1];
-    if (!ntvsd_default_target_exists(sup))
-    {
-        ntvsd_out_appendf(out,
-                          "ntvsd supervisor started; no default.target is installed.\n");
+
+    if (!sup->init_mode || !sup->session_started ||
+        sup->session_unit[0] == '\0')
         return 0;
-    }
-    idx = ntvsd_unit_find(sup, "default.target");
-    req[0] = idx;
-    ntvsd_out_appendf(out, "Booting default.target.\n");
-    return start_indices(sup, req, 1, out);
+    idx = ntvsd_unit_find(sup, sup->session_unit);
+    if (idx < 0)
+        return 1;
+    return !unit_is_active_like(&sup->units[idx]);
 }
 
 int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out)
@@ -1120,6 +1229,8 @@ int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out)
     unsigned count = 0;
     unsigned i;
     int rc;
+
+    sup->shutdown_requested = 1;
     for (i = 0; i < sup->unit_count; i++)
     {
         if (unit_needs_stop(&sup->units[i]))
@@ -1127,6 +1238,7 @@ int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out)
     }
     ntvsd_out_append(out, "Stopping all active units.\n");
     rc = count ? stop_indices(sup, indices, count, out, 1) : 0;
-    ntvsd_out_append(out, "ntvsd supervisor exiting.\n");
+    ntvsd_out_append(out,
+                     "ntvsd init exiting; control returns to smss.exe.\n");
     return rc;
 }

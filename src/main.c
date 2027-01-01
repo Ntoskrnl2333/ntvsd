@@ -1,24 +1,26 @@
 /*
- * main.c - CLI client for the ntvsd native service manager.
+ * main.c - CLI client and Native-phase init entry point for ntvsd.
  *
- * A single ntvsd.exe is both the resident supervisor ("--daemon") and the
- * command-line client. The client lazily starts the supervisor when it is not
- * running, sends one framed request over a named pipe, prints the response to
- * the boot screen and returns the response's exit code.
+ * A single ntvsd.exe is both the blocking Native-phase init ("init", launched
+ * by BootExecute) and its command-line client. The client connects to the
+ * already-running init, sends one framed request over a named pipe, prints the
+ * response to the boot screen and returns the response's exit code. It never
+ * starts a background manager: init owns the Native phase until the configured
+ * session service ends.
  */
 #include <stdio.h>
 #include <string.h>
 
 #include "ntvsd.h"
-
-#define NTVSD_VERSION "0.1.0"
+#include "ntvsd_version.h"
 
 static void print_help(void)
 {
     ntvsd_print_ansi(
-        "ntvsd " NTVSD_VERSION " - Native Mode service manager\n"
+        "ntvsd " NTVSD_VERSION " - Native Mode init and service manager\n"
         "\n"
         "Usage: ntvsd [--output FILE] COMMAND [UNIT...]\n"
+        "       ntvsd init\n"
         "\n"
         "Unit transactions:\n"
         "  start UNIT...          Start units and their Requires/Wants closure\n"
@@ -35,10 +37,10 @@ static void print_help(void)
         "  is-enabled UNIT        Print enabled or disabled\n"
         "  daemon-reload          Reload unit files and enable links\n"
         "\n"
-        "Supervisor:\n"
-        "  boot                   Start default.target, if installed\n"
-        "  ping                   Check that the supervisor is alive\n"
-        "  exit                   Stop all units and stop the supervisor\n"
+        "Native-phase init:\n"
+        "  init                   Run as the blocking BootExecute init\n"
+        "  ping                   Check that the init is alive\n"
+        "  exit                   Stop all units and end the Native phase\n"
         "  help, version          Show this help or the version\n"
         "\n"
         "  --output FILE          Also write response text to FILE\n"
@@ -66,51 +68,15 @@ static int open_pipe_retry(HANDLE *pipe, unsigned attempts, unsigned delay_ms)
     return 0;
 }
 
-static int start_daemon_process(void)
+static int open_init_pipe(HANDLE *pipe_out)
 {
-    char err[NTVSD_UNIT_ERR_MAX];
-    HANDLE process = NULL;
-    unsigned pid = 0;
-    NTSTATUS status;
-
-    status = ntvsd_spawn("\"" NTVSD_EXE_PATH "\" --daemon", NULL, &process, &pid,
-                         err, sizeof(err));
-    if (!NT_SUCCESS(status))
-    {
-        char line[NTVSD_UNIT_ERR_MAX + 80];
-        _snprintf(line, sizeof(line), "ntvsd: cannot start supervisor: %s\n", err);
-        ntvsd_print_ansi(line);
-        return -1;
-    }
-    if (process)
-        NtClose(process);
-    return 0;
-}
-
-static int ensure_supervisor(HANDLE *pipe_out)
-{
-    NTSTATUS status;
-
-    /* A short wait avoids starting a duplicate while an existing supervisor
-       is finishing another request or creating its next pipe instance. */
-    if (open_pipe_retry(pipe_out, 10, 50))
+    /* The init owns the Native phase and is started only by BootExecute.
+       A short wait covers the window while it is creating its next pipe
+       instance. Clients must never start a background manager themselves. */
+    if (open_pipe_retry(pipe_out, 30, 100))
         return 0;
-    if (start_daemon_process() != 0)
-        return -1;
-    if (open_pipe_retry(pipe_out, 100, 100))
-        return 0;
-    status = ntvsd_pipe_open_client(pipe_out);
-    if (!NT_SUCCESS(status))
-    {
-        char line[160];
-        _snprintf(line, sizeof(line),
-                  "ntvsd: supervisor did not become ready (timeout, open=0x%08X).\n",
-                  (unsigned)status);
-        line[sizeof(line) - 1] = '\0';
-        ntvsd_print_ansi(line);
-        return -1;
-    }
-    return 0;
+    ntvsd_print_ansi("ntvsd: init is not running.\n");
+    return -1;
 }
 
 static int send_request(HANDLE pipe, const char *request, char *response,
@@ -125,19 +91,19 @@ static int send_request(HANDLE pipe, const char *request, char *response,
     status = ntvsd_pipe_send(pipe, request, (ULONG)strlen(request));
     if (!NT_SUCCESS(status))
     {
-        ntvsd_print_ansi("ntvsd: failed to send request to supervisor.\n");
+        ntvsd_print_ansi("ntvsd: failed to send request to init.\n");
         return -1;
     }
     status = ntvsd_pipe_recv(pipe, response, response_cap, response_len);
     if (!NT_SUCCESS(status))
     {
-        ntvsd_print_ansi("ntvsd: failed to receive reply from supervisor.\n");
+        ntvsd_print_ansi("ntvsd: failed to receive reply from init.\n");
         return -1;
     }
     newline = strchr(response, '\n');
     if (!newline)
     {
-        ntvsd_print_ansi("ntvsd: malformed reply from supervisor.\n");
+        ntvsd_print_ansi("ntvsd: malformed reply from init.\n");
         return -1;
     }
     p = response;
@@ -145,7 +111,7 @@ static int send_request(HANDLE pipe, const char *request, char *response,
     {
         if (*p < '0' || *p > '9')
         {
-            ntvsd_print_ansi("ntvsd: malformed reply code from supervisor.\n");
+            ntvsd_print_ansi("ntvsd: malformed reply code from init.\n");
             return -1;
         }
         code = code * 10 + (*p - '0');
@@ -185,7 +151,7 @@ static int run_remote_command(const char *command, int argc, char **argv,
                                   argv[i]);
     }
 
-    if (ensure_supervisor(&pipe) != 0)
+    if (open_init_pipe(&pipe) != 0)
         return 3;
     if (send_request(pipe, request, response, sizeof(response) - 1, &response_len,
                      &exit_code) != 0)
@@ -219,8 +185,8 @@ int __cdecl main(int argc, char **argv)
     const char *cmd;
     const char *remote = NULL;
 
-    if (argc >= 2 && ntvsd_ascii_ieq(argv[1], "--daemon"))
-        return ntvsd_run_daemon();
+    if (argc >= 2 && ntvsd_ascii_ieq(argv[1], "init"))
+        return ntvsd_run_init();
 
     while (argi < argc)
     {
@@ -283,8 +249,6 @@ int __cdecl main(int argc, char **argv)
         remote = "IS-ENABLED";
     else if (ntvsd_ascii_ieq(cmd, "daemon-reload") || ntvsd_ascii_ieq(cmd, "reload"))
         remote = "RELOAD";
-    else if (ntvsd_ascii_ieq(cmd, "boot"))
-        remote = "BOOT";
     else if (ntvsd_ascii_ieq(cmd, "ping"))
         remote = "PING";
     else if (ntvsd_ascii_ieq(cmd, "exit") || ntvsd_ascii_ieq(cmd, "manager-exit"))

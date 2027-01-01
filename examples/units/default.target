@@ -1,0 +1,6 @@
+# Native-phase boot target. The Session= service is the interactive Native
+# session whose exit ends the Native phase and lets smss.exe start Win32.
+# Enable boot services for this target with WantedBy=default.target.
+[Unit]
+Description=Native boot target
+Session=native-shell.service

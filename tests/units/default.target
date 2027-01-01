@@ -1,3 +1,4 @@
 [Unit]
 Description=Default target
+Session=native-shell.service
 After=auto.service

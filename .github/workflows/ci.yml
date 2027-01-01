@@ -42,13 +42,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $match = Select-String -LiteralPath 'src\main.c' -Pattern '^#define\s+NTVSD_VERSION\s+"([^"]+)"' | Select-Object -First 1
-          if (-not $match) {
-            throw 'NTVSD_VERSION was not found in src\main.c'
+          if (-not (Test-Path -LiteralPath 'VERSION')) {
+            throw 'VERSION file was not found'
           }
-          $version = $match.Matches[0].Groups[1].Value
+          $version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
           if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
-            throw "NTVSD_VERSION is not SemVer-compatible: $version"
+            throw "VERSION is not SemVer-compatible: $version"
           }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
           Add-Content -Path $env:GITHUB_ENV -Value "VERSION=$version"

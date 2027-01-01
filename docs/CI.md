@@ -18,8 +18,8 @@
 `build-test` 运行在 GitHub-hosted `windows-2022` runner 上，步骤顺序：
 
 1. 检出代码，安装 Python 3（`actions/setup-python@v5`），供 WDK 下载/解包使用。
-2. 从 `src/main.c` 的 `#define NTVSD_VERSION "..."` 读取版本并校验 SemVer 形式；写入 job output `version` 和 `VERSION` 环境变量。
-3. 运行 `scripts/test-host.ps1`：编译并运行宿主侧 unit 解析器测试（当前 118 项检查）。
+2. 读取根目录的 `VERSION` 文件（唯一版本来源）并校验 SemVer 形式；写入 job output `version` 和 `VERSION` 环境变量。`scripts/build.ps1` 会从同一个文件生成编译期头文件。
+3. 运行 `scripts/test-host.ps1`：编译并运行宿主侧 unit 解析器测试（当前 139 项检查）。
 4. 恢复/保存 WDK 7.1.0 缓存：
    - 缓存路径：`C:\WinDDK\7600.16385.1`
    - 缓存 key：`wdk-7.1.0-windows-2022-v1`
@@ -57,7 +57,7 @@ if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.re
 | `main`（`v<version>` 标签已存在于其他 commit） | `v<version>+build.<run_number>` | `false` | `true` |
 | `develop` | `v<version>-pre.<run_number>` | `true` | `false` |
 
-`<version>` 来自源码头文件 `src/main.c` 的 `NTVSD_VERSION`，因此**发布新正式版本前先在 `main` 上递增该版本号**。例如将 `0.1.0` 改为 `0.2.0` 后推送/合并到 `main`，会创建 `v0.2.0`。
+`<version>` 来自根目录的 `VERSION` 文件，因此**发布新正式版本前先修改该文件**。例如将 `0.2.0` 改为 `0.3.0` 后推送/合并到 `main`，会创建 `v0.3.0`。
 
 - 如果 `main` 前进但版本号没变，`v<version>` 标签已经指向旧 commit；工作流改用带 SemVer build metadata 的唯一标签 `v<version>+build.<run_number>`，避免移动已发布的标签。
 - 同一 commit 重跑工作流时，`v<version>` 指向该 commit，继续使用同一个干净标签并更新其 Release 资产。

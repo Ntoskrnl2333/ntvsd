@@ -1,0 +1,15 @@
+[Unit]
+Description=Long-running boot service
+After=boot-mark.service
+Requires=boot-mark.service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name boot-hold --trace C:\Windows\ntvsd\testrun\trace.txt
+ExecStop=C:\Windows\ntvsd\bin\svc_stub.exe --name stop-boot-hold --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 20
+TimeoutStopSec=2
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=default.target

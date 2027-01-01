@@ -474,6 +474,28 @@ int ntvsd_unit_config_parse(NtvsdUnitConfig *cfg, const char *text)
                 copy_field(cfg->description, sizeof(cfg->description), value,
                            cfg, "Description", line_no);
             }
+            else if (ntvsd_ascii_ieq(key, "Session"))
+            {
+                NtvsdUnitKind session_kind;
+                if (cfg->kind != NTVSD_UNIT_TARGET)
+                {
+                    set_error(cfg,
+                              "line %u: Session= is only valid for a target",
+                              line_no);
+                }
+                else if (!ntvsd_unit_name_valid(value, &session_kind) ||
+                         session_kind != NTVSD_UNIT_SERVICE)
+                {
+                    set_error(cfg,
+                              "line %u: Session= must name a .service unit",
+                              line_no);
+                }
+                else
+                {
+                    copy_field(cfg->session_unit, sizeof(cfg->session_unit),
+                               value, cfg, "Session", line_no);
+                }
+            }
             else if (ntvsd_ascii_ieq(key, "Requires"))
             {
                 append_tokens(cfg, cfg->requires, &cfg->requires_count, value,

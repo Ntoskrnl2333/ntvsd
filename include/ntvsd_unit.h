@@ -49,6 +49,9 @@ typedef struct {
     unsigned after_count;
     char conflicts[NTVSD_UNIT_DEP_MAX][NTVSD_UNIT_NAME_MAX];
     unsigned conflicts_count;
+    /* [Unit] Session= - only valid on targets. Names the interactive
+       .service that defines the lifetime of the Native phase. */
+    char session_unit[NTVSD_UNIT_NAME_MAX];
 
     /* [Service] - services only */
     NtvsdServiceType service_type;

@@ -4,12 +4,24 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.1.0',
+    [string]$Version = '',
     [switch]$SkipBuild
 )
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
+$archives = @()
+
+if (-not $Version) {
+    $versionFile = Join-Path $projectRoot 'VERSION'
+    if (-not (Test-Path -LiteralPath $versionFile)) {
+        throw "version file not found: $versionFile"
+    }
+    $Version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
+        throw "VERSION is not SemVer-compatible: $Version"
+    }
+}
 
 if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1')
@@ -30,7 +42,7 @@ foreach ($arch in @('x64', 'x86')) {
     }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'ntvsd.exe')
-    foreach ($item in @('README.md', 'LICENSE', 'docs', 'examples')) {
+    foreach ($item in @('README.md', 'LICENSE', 'VERSION', 'docs', 'examples')) {
         $src = Join-Path $projectRoot $item
         if (Test-Path -LiteralPath $src) {
             Copy-Item -LiteralPath $src -Destination $stage -Recurse -Force
@@ -43,16 +55,17 @@ foreach ($arch in @('x64', 'x86')) {
         Remove-Item -LiteralPath $zip -Force
     }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+    $archives += $zip
     Write-Host "Packaged $zip"
 }
 
-# SHA-256 of every architecture archive, in a format accepted by sha256sum and
-# Get-FileHash-based release smoke tests.
+# SHA-256 of the archives produced for this version, in a format accepted by
+# sha256sum and Get-FileHash-based release smoke tests.
 $checksumLines = @(
-    Get-ChildItem -LiteralPath (Join-Path $projectRoot 'dist') -Filter '*.zip' -File |
-        Sort-Object Name |
+    $archives |
+        Sort-Object |
         ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant(), [IO.Path]::GetFileName($_)
         }
 )
 $checksumFile = Join-Path $projectRoot 'dist\SHA256SUMS.txt'

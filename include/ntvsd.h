@@ -57,6 +57,12 @@ typedef struct {
 typedef struct {
     NtvsdUnit units[NTVSD_MAX_UNITS];
     unsigned unit_count;
+    /* Native-phase init state. Only ntvsd run as init uses these fields. */
+    int init_mode;
+    int session_started;
+    int shutdown_requested;
+    int session_ended;
+    char session_unit[NTVSD_UNIT_NAME_MAX];
 } NtvsdSupervisor;
 
 typedef struct {
@@ -122,11 +128,13 @@ int ntvsd_cmd_status(NtvsdSupervisor *sup, char args[][NTVSD_UNIT_NAME_MAX],
 int ntvsd_cmd_is_active(NtvsdSupervisor *sup,
                         char args[][NTVSD_UNIT_NAME_MAX], unsigned argc,
                         NtvsdOutput *out);
-int ntvsd_cmd_boot(NtvsdSupervisor *sup, NtvsdOutput *out);
 int ntvsd_cmd_exit(NtvsdSupervisor *sup, NtvsdOutput *out);
+int ntvsd_init_resolve_session(NtvsdSupervisor *sup, char *err,
+                               size_t errcap);
+int ntvsd_init_session_ended(const NtvsdSupervisor *sup);
 void ntvsd_supervisor_tick(NtvsdSupervisor *sup);
 int ntvsd_supervisor_has_live_units(const NtvsdSupervisor *sup);
-int ntvsd_run_daemon(void);
+int ntvsd_run_init(void);
 
 const char *ntvsd_state_name(NtvsdUnitState state);
 const char *ntvsd_kind_name(NtvsdUnitKind kind);

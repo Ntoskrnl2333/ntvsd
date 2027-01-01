@@ -119,11 +119,13 @@ int main(void)
     parse_ok("group.target",
              "[Unit]\n"
              "Description=Group\n"
+             "Session=native-shell.service\n"
              "Requires=a.service\n"
              "Wants=b.service\n"
              "After=a.service b.service\n",
              &cfg);
     CHECK(cfg.kind == NTVSD_UNIT_TARGET);
+    CHECK(strcmp(cfg.session_unit, "native-shell.service") == 0);
 
     parse_bad("bad.service", "[Service]\nType=simple\n", "no ExecStart");
     parse_bad("bad.service", "[Service]\nExecStart=relative.exe\n", "absolute");
@@ -135,6 +137,10 @@ int main(void)
     parse_bad("bad.service", "[Service]\nExecStart=C:\\a.exe\nExecStart=C:\\b.exe\n", "duplicate ExecStart");
     parse_bad("bad.service", "[Service]\nExecStart=C:\\a.exe\nRestartSec=abc\n", "RestartSec");
     parse_bad("bad.target", "[Install]\nWantedBy=foo.service\n", ".target");
+    parse_bad("bad.target", "[Unit]\nSession=other.target\n", ".service");
+    parse_bad("bad.target", "[Unit]\nSession=../shell.service\n", ".service");
+    parse_bad("bad.target", "[Unit]\nSession=bad.service;rm\n", ".service");
+    parse_bad("bad.service", "[Unit]\nSession=native-shell.service\n[Service]\nExecStart=C:\\a.exe\n", "only valid for a target");
     parse_bad("bad.service", "[Unit\n", "malformed section");
     parse_bad("bad.service", "[Service]\nExecStart C:\\a.exe\n", "expected key=value");
     parse_bad("bad.service", "[Service]\nExecStart=\"C:\\a b.exe\"x\n", "absolute");
