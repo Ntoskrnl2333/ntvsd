@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -37,21 +38,45 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Resolve release version
+      - name: Resolve version for channel
         id: version
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path -LiteralPath 'VERSION')) {
-            throw 'VERSION file was not found'
+          # PRs build for the branch they target; pushes and workflow_dispatch
+          # use the checked-out branch.
+          $branch = if ($env:EVENT_NAME -eq 'pull_request') { $env:BASE_REF } else { $env:REF_NAME }
+          if ($branch -eq 'main') {
+            $channel = 'stable'
+            $versionFile = 'VERSION'
+            $pattern = '^[0-9]+\.[0-9]+\.[0-9]+$'
+            $kind = 'SemVer release'
+          } else {
+            $channel = 'pre'
+            $versionFile = 'VERSION.pre'
+            $pattern = '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$'
+            $kind = 'SemVer prerelease'
           }
-          $version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
-          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
-            throw "VERSION is not SemVer-compatible: $version"
+          if (-not (Test-Path -LiteralPath $versionFile)) {
+            throw "$versionFile file was not found"
+          }
+          $version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+          if ($version -notmatch $pattern) {
+            throw "$versionFile is not a $kind version: $version"
           }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "channel=$channel"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version_file=$versionFile"
           Add-Content -Path $env:GITHUB_ENV -Value "VERSION=$version"
-          Write-Host "Release version: $version"
+          Add-Content -Path $env:GITHUB_ENV -Value "CHANNEL=$channel"
+          Write-Host "Branch: $branch"
+          Write-Host "Channel: $channel"
+          Write-Host "Version file: $versionFile"
+          Write-Host "Version: $version"
 
       - name: Host unit tests (unit parser)
         shell: pwsh
@@ -70,11 +95,11 @@ jobs:
 
       - name: Build Native x64 and x86
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Architecture all
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Architecture all -Channel $env:CHANNEL
 
       - name: Package release archives and SHA-256 checksums
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -Version $env:VERSION
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -Channel $env:CHANNEL
 
       - name: Stage release assets
         shell: pwsh
@@ -115,6 +140,7 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.build-test.outputs.version }}
+      RELEASE_CHANNEL: ${{ needs.build-test.outputs.channel }}
     steps:
       - name: Download release assets
         uses: actions/download-artifact@v7
@@ -130,6 +156,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            if [ "${RELEASE_CHANNEL}" != "stable" ]; then
+              echo "Refusing to publish a stable release for channel '${RELEASE_CHANNEL}'." >&2
+              exit 1
+            fi
             TAG="v${VERSION}"
             # A release tag is immutable once published. If main advances
             # without a version bump, publish this build under SemVer build
@@ -148,8 +178,12 @@ jobs:
             MAKE_LATEST="true"
             CHANNEL="stable release from main"
           else
-            TAG="v${VERSION}-pre.${GITHUB_RUN_NUMBER}"
-            NAME="ntvsd v${VERSION}-pre.${GITHUB_RUN_NUMBER}"
+            if [ "${RELEASE_CHANNEL}" != "pre" ]; then
+              echo "Refusing to publish a pre-release for channel '${RELEASE_CHANNEL}'." >&2
+              exit 1
+            fi
+            TAG="v${VERSION}.${GITHUB_RUN_NUMBER}"
+            NAME="ntvsd v${VERSION}.${GITHUB_RUN_NUMBER}"
             PRERELEASE="true"
             MAKE_LATEST="false"
             CHANNEL="pre-release from develop"

@@ -67,7 +67,7 @@ smss.exe
 - 链接参数：`/SUBSYSTEM:NATIVE /NODEFAULTLIB /ENTRY:NtProcessStartup`（x86 为 `NtProcessStartup@4`），库为 `nt.lib`、`ntdll.lib`、`ntdllp.lib`、`BufferOverflow.lib`。
 - 构建脚本在链接后验证 PE header 的 Subsystem 为 1，并检查 `dumpbin /imports` 的唯一 DLL 为 `ntdll.dll`。
 - 不链接 CRT、kernel32、user32、advapi32 等。使用 ntdll 导出的老式 C 运行时（`_snprintf`、`_vsnprintf`、`strlen` 等）与手写字符串/输出辅助。
-- 版本号唯一来源是根目录的 `VERSION`。`scripts\build.ps1` 读取并校验 SemVer 后生成 `build\generated\ntvsd_version.h`；CI 与打包脚本直接读取同一个文件。
+- 版本号有两个来源：根目录 `VERSION` 保存正式版，`VERSION.pre` 保存预发布版。`scripts\build.ps1` 按 `-Channel`（`stable` / `pre`，默认 `stable`）读取并校验 SemVer 后生成 `build\generated\ntvsd_version.h` 中的 `NTVSD_VERSION`；CI 与打包脚本使用同一渠道选择，打包产物内的 `VERSION` 写入本次实际包版本。
 
 ## 4. Unit 加载与重载
 

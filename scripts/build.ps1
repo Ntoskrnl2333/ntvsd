@@ -19,6 +19,12 @@
 .PARAMETER Architecture
     x86, x64, or all (default: all).
 
+.PARAMETER Channel
+    Version channel: stable (default) reads VERSION; pre reads VERSION.pre.
+
+.PARAMETER Version
+    Explicit SemVer version. When set, the version file is not read.
+
 .PARAMETER TargetName
     Base name of the output executable.  Default: the project folder name
     (for this folder: ntvsd).
@@ -40,6 +46,11 @@ param(
     [ValidateSet('x86', 'x64', 'all')]
     [string]$Architecture = 'all',
 
+    [ValidateSet('stable', 'pre')]
+    [string]$Channel = 'stable',
+
+    [string]$Version = '',
+
     [string]$TargetName = '',
 
     [string]$BuildDir = '',
@@ -60,16 +71,26 @@ if (-not $TargetName) {
 }
 
 # --- Version ----------------------------------------------------------------
-# VERSION is the single source of truth for the product version. Scripts read
-# it directly; the compiler gets it through a generated header below.
-$versionFile = Join-Parts $projectRoot 'VERSION'
-if (-not (Test-Path -LiteralPath $versionFile)) {
-    throw "version file not found: $versionFile"
+# VERSION is the stable version and VERSION.pre is the prerelease version.
+# The compiler gets the selected version through a generated header below.
+$versionFileName = if ($Channel -eq 'pre') { 'VERSION.pre' } else { 'VERSION' }
+$versionFile = Join-Parts $projectRoot $versionFileName
+if (-not $Version) {
+    if (-not (Test-Path -LiteralPath $versionFile)) {
+        throw "version file not found: $versionFile"
+    }
+    $Version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+    if ($Channel -eq 'pre') {
+        if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$') {
+            throw "$versionFileName is not a SemVer prerelease version: $Version"
+        }
+    } elseif ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+        throw "$versionFileName is not a SemVer release version: $Version"
+    }
+} elseif ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
+    throw "Version is not SemVer-compatible: $Version"
 }
-$version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
-if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
-    throw "VERSION is not SemVer-compatible: $version"
-}
+$version = $Version
 
 # --- Sources ----------------------------------------------------------------
 $srcDir = Join-Parts $projectRoot 'src'
@@ -148,7 +169,7 @@ $generatedDir = Join-Parts $buildRoot 'generated'
 New-Item -ItemType Directory -Force -Path $generatedDir | Out-Null
 $versionHeader = Join-Parts $generatedDir 'ntvsd_version.h'
 $versionHeaderLines = @(
-    '/* Generated from the VERSION file by scripts\build.ps1. Do not edit. */',
+    '/* Generated from the selected version file by scripts\build.ps1. Do not edit. */',
     '#ifndef NTVSD_VERSION_H',
     '#define NTVSD_VERSION_H',
     ('#define NTVSD_VERSION "' + $version + '"'),

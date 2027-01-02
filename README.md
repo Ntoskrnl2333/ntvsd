@@ -2,7 +2,7 @@
 
 Windows Native Mode 的 Native 阶段引导器与常驻服务管理器。它由 `smss.exe` 的阻塞式 `BootExecute` 启动，但引导器只负责 **fork 出常驻的自己然后立即退出**，因此 Win32 子系统不受 Native 服务生命周期影响。常驻子进程继续管理 Native 程序，并在 Win32 阶段保持运行。
 
-- 版本：由根目录的 `VERSION` 文件提供；构建脚本生成编译期头文件，CI 和打包脚本直接读取该文件
+- 版本：根目录 `VERSION` 为正式版版本号，`VERSION.pre` 为预发布版版本号；构建脚本按渠道生成编译期头文件，CI 和打包脚本按渠道读取对应文件
 - 安装目录：`C:\Windows\ntvsd\`
 - 产物：`ntvsd.exe` 是 `Subsystem=Native`、入口 `NtProcessStartup`、只导入 `ntdll.dll` 的 x64/x86 可执行文件；`ntvsdctl.exe` 是同架构的 Win32 管理客户端
 - 不依赖 NativeShell，也没有 `Session=` 或内置交互 shell
@@ -84,11 +84,14 @@ pwsh scripts\build.ps1
 # 只构建一个架构
 pwsh scripts\build.ps1 -Architecture x64
 pwsh scripts\build.ps1 -Architecture x86
+
+# 预发布渠道（读取 VERSION.pre）
+pwsh scripts\build.ps1 -Channel pre
 ```
 
 产物位于 `build\x64\ntvsd.exe`、`build\x86\ntvsd.exe`，以及 Win32 客户端 `build\x64\ntvsdctl.exe`、`build\x86\ntvsdctl.exe`。构建脚本会验证 `ntvsd.exe` 的 PE `Subsystem=Native` 且导入表只有 `ntdll.dll`，并验证 `ntvsdctl.exe` 是 Windows 控制台子系统。x64 产物在虚拟机中运行验证；x86 产物通过了编译、链接与 PE 检查，但没有在 x86 环境运行过。
 
-版本号的唯一来源是根目录的 `VERSION` 文件。`scripts\build.ps1` 读取并校验 SemVer 后，在 `build\generated\ntvsd_version.h` 生成 `NTVSD_VERSION` 宏供 C 代码使用；CI 和打包脚本直接读取同一个 `VERSION` 文件。
+版本号来自根目录的两个文件：`VERSION` 保存正式版，只接受纯 `MAJOR.MINOR.PATCH`；`VERSION.pre` 保存预发布版，必须是带预发布后缀的 SemVer（例如 `0.3.1-pre`）。`scripts\build.ps1` 默认读取 `VERSION`，传入 `-Channel pre` 时读取并校验 `VERSION.pre`，然后在 `build\generated\ntvsd_version.h` 生成 `NTVSD_VERSION` 宏供 C 代码使用；`-Version` 可以显式指定本次版本。CI 和打包脚本使用相同的渠道规则，包内的 `VERSION` 文件写入本次实际包版本。
 
 宿主侧单元解析器测试：
 
@@ -102,12 +105,12 @@ pwsh scripts\test-host.ps1
 
 工作流位于 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：
 
-- `push` 到 `main`：测试、构建、打包，并发布正式 Release，标签为 `v<version>`（版本号不变且标签已指向旧 commit 时使用 `v<version>+build.<run_number>`）。
-- `push` 到 `develop`：同样测试/构建/打包，并发布 Pre-release，标签为 `v<version>-pre.<run_number>`。
-- 面向 `main`/`develop` 的 PR 和 `workflow_dispatch` 只构建测试，不发布。
+- `push` 到 `main`：读取 `VERSION`（正式版），测试、构建、打包，并发布正式 Release，标签为 `v<VERSION>`（版本号不变且标签已指向旧 commit 时使用 `v<VERSION>+build.<run_number>`）。
+- `push` 到 `develop`：读取 `VERSION.pre`（预发布版，例如 `0.3.1-pre`），同样测试/构建/打包，并发布 Pre-release，标签为 `v<VERSION.pre>.<run_number>`（例如 `v0.3.1-pre.123`）。
+- 面向 `main` 的 PR 使用 `VERSION`，面向 `develop` 的 PR 使用 `VERSION.pre`；`workflow_dispatch` 在 `main` 上使用正式版，其他分支使用预发布版。这些运行只构建测试，不发布。
 - 构建机为 `windows-2022`；流水线通过 `scripts\ci\setup-wdk.ps1` 自动下载并解包 WDK 7.1.0，并缓存到 `C:\WinDDK\7600.16385.1`。首次运行因下载约 620 MB ISO 会较慢。
-- 发布资产：`ntvsd-<version>-x64.zip`、`ntvsd-<version>-x86.zip`、`SHA256SUMS.txt`。
-- `<version>` 来自根目录的 `VERSION` 文件；新正式版本请先修改该文件。
+- 发布资产：`ntvsd-<version>-x64.zip`、`ntvsd-<version>-x86.zip`、`SHA256SUMS.txt`，其中 `<version>` 是所选渠道的正式版或预发布版版本号。
+- 发布新正式版本前修改 `VERSION`；更新下一轮预发布版本前修改 `VERSION.pre`。当前仓库为 `VERSION=1.0.0`、`VERSION.pre=0.3.1-pre`。
 - 仓库使用 Git SHA-256 对象格式；检出和 artifact action 使用 v7。`release` job 需要 `GITHUB_TOKEN` 具有 `contents: write`，工作流顶层默认只读，只有该 job 请求写权限。
 
 完整规则、标签策略和仓库权限设置见 [docs/CI.md](docs/CI.md)。
@@ -129,7 +132,7 @@ pwsh scripts\package.ps1
 
 安装脚本会：
 
-1. 把 `ntvsd.exe`、`ntvsdctl.exe`、`README.md`、`LICENSE`、`VERSION`、文档和示例复制到 `C:\Windows\ntvsd\`，保留已有的 `units\`，并创建 `logs\`；
+1. 把 `ntvsd.exe`、`ntvsdctl.exe`、`README.md`、`LICENSE`、`VERSION`、文档和示例复制到 `C:\Windows\ntvsd\`，保留已有的 `units\`，并创建 `logs\`；包内的 `VERSION` 是本次打包的正式版或预发布版版本号；
 2. 不创建 `default.target`，也不创建任何会话服务；
 3. 使用 `-RegisterBoot` 时，把原 `BootExecute` 保存到 `boot-execute.original.txt`，然后替换为 `autocheck autochk *` 加 `C:\Windows\ntvsd\ntvsd.exe init`。**其他非 autocheck 条目会被移除**（例如 NativeShell 的 `native Hello World!`）。脚本会打印被移除的条目；
 4. 对旧的 `Session=` 配置或 `native-shell.service` 给出警告，但不会自动改写 unit 文件；
@@ -164,7 +167,7 @@ C:\Windows\ntvsd\
 ├─ docs\
 ├─ examples\
 ├─ README.md
-├─ VERSION
+├─ VERSION                 ← 本次打包的版本号（正式版或预发布版）
 └─ boot-execute.original.txt   ← 注册 BootExecute 时生成
 ```
 
