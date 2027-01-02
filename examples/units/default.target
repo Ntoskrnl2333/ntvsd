@@ -1,0 +1,4 @@
+# Native boot target. The resident ntvsd supervisor starts this target when it
+# comes up. Add Wants= entries or enable services with WantedBy=default.target.
+[Unit]
+Description=Native boot target

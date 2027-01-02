@@ -1,0 +1,8 @@
+[Unit]
+Description=Slow ExecStop timeout
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name stop-slow --trace C:\Windows\ntvsd\testrun\trace.txt
+ExecStop=C:\Windows\ntvsd\bin\svc_stub.exe --name stop-exec --trace C:\Windows\ntvsd\testrun\trace.txt --delay-ms 800 --exit-after 200
+TimeoutStopSec=300ms

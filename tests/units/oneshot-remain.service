@@ -1,0 +1,8 @@
+[Unit]
+Description=RemainAfterExit
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name oneshot-remain --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 20
+ExecStop=C:\Windows\ntvsd\bin\svc_stub.exe --name stop-remain --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 20

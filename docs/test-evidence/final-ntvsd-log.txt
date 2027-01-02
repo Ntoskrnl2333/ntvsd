@@ -1,0 +1,6 @@
+2027-01-01 13:45:39.349 init: launched resident supervisor (pid 420)
+2027-01-01 13:45:39.368 supervisor: starting resident
+2027-01-01 13:45:39.368 supervisor: instance lock acquired
+2027-01-01 13:45:39.368 supervisor: loaded 0 units
+2027-01-01 13:45:39.558 supervisor: started without default.target
+2027-01-01 13:45:39.558 supervisor: command loop ready

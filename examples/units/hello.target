@@ -1,0 +1,5 @@
+# Example target. Copy to C:\Windows\ntvsd\units after adding hello.service.
+[Unit]
+Description=Hello native service group
+Wants=hello.service
+After=hello.service

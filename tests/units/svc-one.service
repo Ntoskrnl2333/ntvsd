@@ -1,0 +1,8 @@
+[Unit]
+Description=Group one member
+After=svc-shared.service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name svc-one --trace C:\Windows\ntvsd\testrun\trace.txt
+ExecStop=C:\Windows\ntvsd\bin\svc_stub.exe --name stop-svc-one --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 20

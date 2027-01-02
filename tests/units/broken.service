@@ -1,0 +1,6 @@
+[Unit]
+Description=Failing oneshot
+
+[Service]
+Type=oneshot
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name broken --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 20 --exit-code 7

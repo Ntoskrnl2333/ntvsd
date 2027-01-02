@@ -1,0 +1,8 @@
+[Unit]
+Description=Requires shared service
+Requires=svc-shared.service
+After=svc-shared.service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name req-shared --trace C:\Windows\ntvsd\testrun\trace.txt

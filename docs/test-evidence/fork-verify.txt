@@ -1,0 +1,22 @@
+FORK_VERIFY_START=2027-01-01T13:23:09.0931047+08:00
+SESSION_ID=1
+OS=Microsoft Windows NT 10.0.19045.0
+ELEVATED=True
+BOOT_EXECUTE=autocheck autochk * | C:\Windows\ntvsd\ntvsd.exe init
+NTVSD_SHA256=AD00FA5CE03233A119F56C49AE32B02052A43BD8A3F05CACEF05064A318024BE
+MATCHING_PROCESSES=2
+PROCESS=ntvsd.exe PID=424 PPID=416 CMD="C:\Windows\ntvsd\ntvsd.exe" --resident
+PROCESS=svc_stub.exe PID=492 PPID=424 CMD=C:\Windows\ntvsd\bin\svc_stub.exe --name boot-hold --trace C:\Windows\ntvsd\testrun\trace.txt
+RESIDENT_COUNT=1
+LAUNCHER_COUNT=0
+RESIDENT_PID=424 PARENT_PID=416 PARENT_EXISTS=False
+TRACE_BEGIN
+TRACE=START boot-mark pid=432
+TRACE=EXIT boot-mark code=0
+TRACE=START boot-hold pid=492
+TRACE_END
+UNITS=boot-hold.service,boot-mark.service,default.target
+PIPE_ERROR=PING -> ??"1"?????"Connect"?????:"??????????"
+PIPE_ERROR=STATUS -> ??"1"?????"Connect"?????:"??????????"
+PIPE_ERROR=IS-ACTIVE default.target boot-mark.service boot-hold.service -> ??"1"?????"Connect"?????:"??????????"
+FORK_VERIFY_OK

@@ -1,0 +1,7 @@
+[Unit]
+Description=Missing Requires
+Requires=missing.service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name bad-requires --trace C:\Windows\ntvsd\testrun\trace.txt

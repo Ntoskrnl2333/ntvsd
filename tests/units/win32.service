@@ -1,0 +1,6 @@
+[Unit]
+Description=Win32 rejection
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\System32\cmd.exe /c exit

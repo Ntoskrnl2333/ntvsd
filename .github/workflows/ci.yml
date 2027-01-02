@@ -1,0 +1,221 @@
+name: CI and Release
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ntvsd-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  WDK_ROOT: C:\WinDDK\7600.16385.1
+
+jobs:
+  build-test:
+    name: Build and test (${{ github.ref_name }})
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python for WDK download/unpack
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Resolve version for channel
+        id: version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # PRs build for the branch they target; pushes and workflow_dispatch
+          # use the checked-out branch.
+          $branch = if ($env:EVENT_NAME -eq 'pull_request') { $env:BASE_REF } else { $env:REF_NAME }
+          if ($branch -eq 'main') {
+            $channel = 'stable'
+            $versionFile = 'VERSION'
+            $pattern = '^[0-9]+\.[0-9]+\.[0-9]+$'
+            $kind = 'SemVer release'
+          } else {
+            $channel = 'pre'
+            $versionFile = 'VERSION.pre'
+            $pattern = '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$'
+            $kind = 'SemVer prerelease'
+          }
+          if (-not (Test-Path -LiteralPath $versionFile)) {
+            throw "$versionFile file was not found"
+          }
+          $version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+          if ($version -notmatch $pattern) {
+            throw "$versionFile is not a $kind version: $version"
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "channel=$channel"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version_file=$versionFile"
+          Add-Content -Path $env:GITHUB_ENV -Value "VERSION=$version"
+          Add-Content -Path $env:GITHUB_ENV -Value "CHANNEL=$channel"
+          Write-Host "Branch: $branch"
+          Write-Host "Channel: $channel"
+          Write-Host "Version file: $versionFile"
+          Write-Host "Version: $version"
+
+      - name: Host unit tests (unit parser)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-host.ps1
+
+      - name: Cache WDK 7.1.0 headers and libraries
+        id: wdk-cache
+        uses: actions/cache@v6
+        with:
+          path: 'C:\WinDDK\7600.16385.1'
+          key: wdk-7.1.0-windows-2022-v1
+
+      - name: Install WDK 7.1.0 (download and unpack ISO on cache miss)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\ci\setup-wdk.ps1 -ToolsDir 'C:\WinDDK'
+
+      - name: Build Native x64 and x86
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Architecture all -Channel $env:CHANNEL
+
+      - name: Package release archives and SHA-256 checksums
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild -Channel $env:CHANNEL
+
+      - name: Stage release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
+          New-Item -ItemType Directory -Force -Path $assets | Out-Null
+          Copy-Item -Path 'dist\ntvsd-*.zip' -Destination $assets
+          Copy-Item -Path 'dist\SHA256SUMS.txt' -Destination $assets
+          $expected = @(
+            "ntvsd-$env:VERSION-x64.zip",
+            "ntvsd-$env:VERSION-x86.zip",
+            'SHA256SUMS.txt'
+          )
+          foreach ($name in $expected) {
+            if (-not (Test-Path -LiteralPath (Join-Path $assets $name))) {
+              throw "missing release asset: $name"
+            }
+          }
+          Get-ChildItem -LiteralPath $assets -File | ForEach-Object { Write-Host ("{0}  {1} bytes" -f $_.Name, $_.Length) }
+          Get-Content -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: ntvsd-release-assets
+          path: release-assets
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release (${{ github.ref_name }})
+    needs: build-test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build-test.outputs.version }}
+      RELEASE_CHANNEL: ${{ needs.build-test.outputs.channel }}
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v7
+        with:
+          name: ntvsd-release-assets
+          path: release-assets
+
+      - name: Compute release metadata
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            if [ "${RELEASE_CHANNEL}" != "stable" ]; then
+              echo "Refusing to publish a stable release for channel '${RELEASE_CHANNEL}'." >&2
+              exit 1
+            fi
+            TAG="v${VERSION}"
+            # A release tag is immutable once published. If main advances
+            # without a version bump, publish this build under SemVer build
+            # metadata instead of moving the existing tag. Re-running the
+            # workflow for the same commit keeps the clean tag.
+            if existing_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" --jq '.object.sha' 2>/dev/null)"; then
+              if [ -n "${existing_sha}" ] && [ "${existing_sha}" != "${GITHUB_SHA}" ]; then
+                TAG="v${VERSION}+build.${GITHUB_RUN_NUMBER}"
+              fi
+            fi
+            NAME="ntvsd v${VERSION}"
+            if [ "${TAG}" != "v${VERSION}" ]; then
+              NAME="ntvsd v${VERSION}+build.${GITHUB_RUN_NUMBER}"
+            fi
+            PRERELEASE="false"
+            MAKE_LATEST="true"
+            CHANNEL="stable release from main"
+          else
+            if [ "${RELEASE_CHANNEL}" != "pre" ]; then
+              echo "Refusing to publish a pre-release for channel '${RELEASE_CHANNEL}'." >&2
+              exit 1
+            fi
+            TAG="v${VERSION}.${GITHUB_RUN_NUMBER}"
+            NAME="ntvsd v${VERSION}.${GITHUB_RUN_NUMBER}"
+            PRERELEASE="true"
+            MAKE_LATEST="false"
+            CHANNEL="pre-release from develop"
+          fi
+          {
+            echo "tag=${TAG}"
+            echo "name=${NAME}"
+            echo "prerelease=${PRERELEASE}"
+            echo "make_latest=${MAKE_LATEST}"
+            echo "channel=${CHANNEL}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Release channel: ${CHANNEL}"
+          echo "Release tag: ${TAG}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/ntvsd-*.zip
+            release-assets/SHA256SUMS.txt
+          body: |
+            Automated ${{ steps.meta.outputs.channel }}.
+
+            - Version: `${{ needs.build-test.outputs.version }}`
+            - Commit: `${{ github.sha }}`
+            - Assets: `ntvsd-${{ needs.build-test.outputs.version }}-x64.zip`, `ntvsd-${{ needs.build-test.outputs.version }}-x86.zip`, `SHA256SUMS.txt`
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

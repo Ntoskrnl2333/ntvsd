@@ -1,0 +1,13 @@
+# Example service. Replace the executable with a Native (Subsystem=1) program
+# that actually exists on the machine, for example one built from native-starter.
+[Unit]
+Description=Hello native service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\hello-native.exe
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=hello.target

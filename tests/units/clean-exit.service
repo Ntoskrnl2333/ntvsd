@@ -1,0 +1,6 @@
+[Unit]
+Description=Clean exit
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name clean-exit --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 100 --exit-code 0

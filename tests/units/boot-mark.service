@@ -1,0 +1,10 @@
+[Unit]
+Description=Boot ordering marker (oneshot)
+
+[Service]
+Type=oneshot
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name boot-mark --trace C:\Windows\ntvsd\testrun\trace.txt --exit-after 200
+TimeoutStartSec=5
+
+[Install]
+WantedBy=default.target

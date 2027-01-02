@@ -1,0 +1,8 @@
+[Unit]
+Description=Requires failing unit
+Requires=broken.service
+After=broken.service
+
+[Service]
+Type=simple
+ExecStart=C:\Windows\ntvsd\bin\svc_stub.exe --name req-main --trace C:\Windows\ntvsd\testrun\trace.txt
